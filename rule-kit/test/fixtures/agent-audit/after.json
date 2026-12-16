@@ -1,0 +1,32 @@
+{
+  "kind": "trimto.evidence.v1",
+  "synthetic": true,
+  "calibrated": false,
+  "assumption": "One directly loaded UTF-8 file, no truncation. Any @ makes expansion uncertain.",
+  "snapshot": "34175e74e80039119d23a54cd6dbfadd96b914d8d344a1fc0dc31abeb0703f1b",
+  "observations": [
+    {
+      "id": "instruction-bloat@1/CLAUDE.md/34175e74e80039119d23a54cd6dbfadd96b914d8d344a1fc0dc31abeb0703f1b",
+      "ruleId": "instruction-bloat",
+      "revision": 1,
+      "authors": [
+        "TrimTo examples"
+      ],
+      "title": "Large startup instruction file",
+      "scope": "instruction",
+      "agent": "claude-code",
+      "subject": "CLAUDE.md",
+      "evidence": {
+        "startupBytes": 361
+      },
+      "state": "clear",
+      "reason": "This observation did not match the rule."
+    }
+  ],
+  "unavailable": [
+    "actualLoad",
+    "requestTokens",
+    "cost",
+    "taskOutcomes"
+  ]
+}

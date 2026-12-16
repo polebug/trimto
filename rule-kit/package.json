@@ -1,0 +1,15 @@
+{
+  "name": "trimto-rule-kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "evidence:demo": "node evidence-demo.mjs",
+    "rules": "node cli.mjs list",
+    "demo": "node cli.mjs demo",
+    "new:rule": "node cli.mjs new rule",
+    "test:rule": "node cli.mjs test",
+    "test": "node --test test/*.test.mjs && node cli.mjs test"
+  }
+}

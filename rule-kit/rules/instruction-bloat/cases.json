@@ -1,0 +1,27 @@
+[
+  {
+    "name": "exactly at the inclusive boundary",
+    "input": { "scope": "instruction", "agent": "claude-code", "subject": "CLAUDE.md", "facts": { "startupBytes": 8192 } },
+    "expect": { "state": "suspected", "evidence": { "startupBytes": 8192 } }
+  },
+  {
+    "name": "same evidence on a second agent",
+    "input": { "scope": "instruction", "agent": "codex", "subject": "AGENTS.md", "facts": { "startupBytes": 8192 } },
+    "expect": { "state": "suspected", "evidence": { "startupBytes": 8192 } }
+  },
+  {
+    "name": "one byte below cutoff",
+    "input": { "scope": "instruction", "agent": "agy", "subject": "GEMINI.md", "facts": { "startupBytes": 8191 } },
+    "expect": { "state": "clear", "evidence": { "startupBytes": 8191 } }
+  },
+  {
+    "name": "large conditional file contributes nothing at startup",
+    "input": { "scope": "instruction", "agent": "claude-code", "subject": "docs/migrations.md", "facts": { "fileBytes": 60000, "startupBytes": 0 } },
+    "expect": { "state": "clear", "evidence": { "startupBytes": 0 } }
+  },
+  {
+    "name": "unresolved import with known file size",
+    "input": { "scope": "instruction", "agent": "codex", "subject": "AGENTS.md", "facts": { "fileBytes": 60000 }, "gaps": { "startupBytes": "incomplete" } },
+    "expect": { "state": "unknown", "evidence": {}, "gaps": [{ "field": "startupBytes", "code": "incomplete" }] }
+  }
+]
