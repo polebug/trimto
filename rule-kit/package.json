@@ -9,6 +9,7 @@
     "rules": "node cli.mjs list",
     "demo": "node cli.mjs demo",
     "new:rule": "node cli.mjs new rule",
+    "score:rule": "node cli.mjs score",
     "test:rule": "node cli.mjs test",
     "test": "node --test test/*.test.mjs && node cli.mjs test"
   }

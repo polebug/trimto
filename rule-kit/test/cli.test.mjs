@@ -8,7 +8,7 @@ import test from 'node:test'
 test('a clean offline contributor checkout can create, inspect and test both templates', async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'trimto-kit-'))
   t.after(() => rm(cwd, { recursive: true, force: true }))
-  for (const name of ['package.json', 'cli.mjs', 'src', 'rules']) {
+  for (const name of ['package.json', 'cli.mjs', 'score.mjs', 'src', 'rules']) {
     await cp(new URL('../' + name, import.meta.url), join(cwd, name), { recursive: true })
   }
   function cli(...args) {
@@ -51,6 +51,17 @@ test('a clean offline contributor checkout can create, inspect and test both tem
   await writeFile(join(folder, 'rule.ts'), source)
   await writeFile(join(folder, 'cases.json'), fixtures)
   assert.match(cli('test', 'large-output').stdout, /PASS large-output  3 cases/)
+  const sample = { ruleId: 'large-output', revision: 1, scope: 'tool',
+    rows: [{ id: 'row-1', agent: 'claude-code', convention: 'sample', actionable: true, facts: { outputBytes: 18000 } }] }
+  const score = () => spawnSync(process.execPath, ['cli.mjs', 'score', 'large-output'],
+    { cwd, input: JSON.stringify(sample), encoding: 'utf8' })
+  assert.equal(JSON.parse(score().stdout).groups[0].hits, 1)
+  await writeFile(join(folder, 'rule.ts'), source.replace('export default threshold', 'const rule = threshold') +
+    "\nexport default { ...rule, matches() { throw new Error('sensitive details') } }")
+  const failure = score()
+  assert.equal(failure.status, 1)
+  assert.match(failure.stderr, /evaluation failed in row 1/)
+  assert.doesNotMatch(failure.stderr, /sensitive details/)
   await writeFile(join(folder, 'rule.ts'), source.replace('16384', '16385'))
   assert.match(cli('test', 'large-output').stderr, /at the review threshold/)
 })

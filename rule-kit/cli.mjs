@@ -82,6 +82,10 @@ async function check(id) {
 
 async function main([command, id, arg, source, ...more]) {
   if (command === 'new' && id === 'rule' && !more.length) return create(arg, source)
+  if (command === 'score' && id && arg === undefined) {
+    const { scoreStdin } = await import('./score.mjs')
+    return scoreStdin((await load(id)).rule)
+  }
   if (command === 'demo' && !arg) {
     const { rule, cases } = await load(id ?? 'instruction-bloat')
     const results = cases.map(({ name, input }) => ({ name, result: evaluate(rule, input) }))
@@ -105,7 +109,7 @@ async function main([command, id, arg, source, ...more]) {
     }
     return
   }
-  throw new Error('Usage: node cli.mjs new rule <id> [instruction-bloat|retry-loop] | list [id] | test [id] | demo [id]')
+  throw new Error('Usage: node cli.mjs new rule <id> [instruction-bloat|retry-loop] | list [id] | test [id] | demo [id] | score <id>')
 }
 
 main(process.argv.slice(2)).catch(error => {

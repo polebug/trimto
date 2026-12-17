@@ -89,6 +89,11 @@ const remedies = {
   invalid: 'Check the field type, unit and conflicting evidence.',
 } as const
 type Gap = keyof typeof remedies
+
+export function validGap(code: unknown): code is Gap {
+  return typeof code === 'string' && Object.hasOwn(remedies, code)
+}
+
 export type Observation = {
   scope: Scope
   agent: string
@@ -111,7 +116,7 @@ export function evaluate<S extends Scope, K extends Key<S>>(rule: Rule<S, K>, ro
     const value = Object.hasOwn(row.facts, field) ? row.facts[field] : undefined
     const gap = row.gaps && Object.hasOwn(row.gaps, field) ? row.gaps[field] : undefined
     if (value === undefined || value === null) {
-      gaps.push({ field, code: gap === undefined ? 'missing' : Object.hasOwn(remedies, gap) ? gap : 'invalid' })
+      gaps.push({ field, code: gap === undefined ? 'missing' : validGap(gap) ? gap : 'invalid' })
     } else if (gap !== undefined) {
       gaps.push({ field, code: 'invalid' })
     } else if (fields[rule.scope][field] === 'count' && typeof value === 'number' &&

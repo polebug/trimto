@@ -169,3 +169,25 @@ Fixture paths, test command, expected evidence and limitations.
 - Reviewers check scope, data minimization, evidence, attribution, advice, and calibration separately. Passing example cases demonstrates behavior only. The maintainer decides which reviewed revisions ship.
 
 **Trust boundary.** The development commands import executable TypeScript from the kit's own rule folders. They assume a trusted checkout. An immutable input is no security sandbox. Do not execute unreviewed contributions with secrets or load rules from audited repositories. The proposed release bundles reviewed rules only.
+
+## Score a rule against independent labels
+
+Use a trusted source checkout. Have an independent reviewer label every applicable sample for actionability before seeing predictions. Keep held-out projects separate from rule development. Freeze the source commit, rule revision, sampling plan, minimum sample sizes and targets before scoring. Keep the private dataset outside Git. Here is a synthetic example.
+
+```sh
+npm run --silent score:rule -- instruction-bloat <<'JSON'
+{
+  "ruleId": "instruction-bloat", "revision": 1, "scope": "instruction",
+  "rows": [
+    {"id":"sample-a","agent":"claude-code","convention":"claude-md","actionable":true,"facts":{"startupBytes":9200}},
+    {"id":"sample-b","agent":"claude-code","convention":"claude-md","actionable":false,"facts":{},"gaps":{"startupBytes":"restricted"}}
+  ]
+}
+JSON
+```
+
+Run from `rule-kit/`. Supply a single UTF-8 JSON document up to 8 MiB. Use unique opaque row IDs. IDs, agent names and convention names use the same lowercase slug syntax as rule IDs. Map private identifiers to short aliases such as `row-1` and `row-2`. Supply only registered facts and optional gap codes (`missing`, `unsupported`, `restricted`, `incomplete`, `invalid`). Missing or invalid required measurements remain unknown. Trusted rule code executes in the local process. Keep prompts, paths, logs and credentials out of the dataset.
+
+Each agent and convention gets separate counts and ratios. Precision divides actionable hits by all hits. Recall divides them by all actionable rows, including unknowns. Coverage divides rows with a decision by all rows. A zero denominator gives `null`. Each unknown row counts once per distinct reason. The example has precision 1 and coverage 0.5. Only represented groups appear, so check the group list against the sampling plan.
+
+The command runs the checked-out rule's predicate. For the example that means the 8,192-byte cutoff, regardless of any earlier CLI audit options. It cannot verify label independence, sample selection or representativeness. A score never marks a rule calibrated.
