@@ -38,7 +38,15 @@ Keep that server in its own terminal. In the installation directory, copy the sa
 ( umask 077 && cp -n node_modules/trimto/examples/local-tasks.json tasks.json )
 ```
 
-Edit `tasks.json` to set your own questions, expected answers, illustrative token rates and scheduling threshold. Obtain the candidate ID from the actual tool response. The following example assumes your candidate ID is in `candidateId`.
+Edit `tasks.json` to set your own questions, expected answers, illustrative token rates and scheduling threshold. Identify any lines that must remain verbatim. For example, add the following top-level property to a pack for a project whose original instructions include this exact line.
+
+```json
+{ "requiredLines": ["Always run lint."] }
+```
+
+Choose tasks that exercise these requirements without restating them in the question. Review the entire edit for changed meaning even if all required lines remain.
+
+Obtain the candidate ID from the actual tool response. The following example assumes your candidate ID is in `candidateId`.
 
 ```sh
 trimto trial /path/to/project --store /private/path/trimto-state --threshold 8192 \

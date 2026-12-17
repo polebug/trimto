@@ -35,6 +35,7 @@ export function showSummary(report: Report) {
 
   const { result } = localTrial
   lines.push('Local result  ' + resultId, 'Preliminary verdict  ' + result.verdict)
+  if (localTrial.requiredLineCount) lines.push('Required lines present in both versions  ' + localTrial.requiredLineCount)
   if (result.blocked.length) lines.push('Blocked losses  ' + result.blocked.join(', '))
   if (result.lost.length) lines.push('Lost passes  ' + result.lost.join(', '))
   if (result.gained.length) lines.push('New passes  ' + result.gained.join(', '))

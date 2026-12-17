@@ -10,7 +10,9 @@ import { digest, projectRoot, readInstruction } from '../local/project.ts'
 import { client, identity, withLocalClient, model, type Invoke } from './local.ts'
 
 const rate = z.int().nonnegative()
+const line = z.string().min(1).max(4096).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\uD800-\uDFFF]+$/u).refine(s => !!s.trim())
 const config = z.strictObject({
+  requiredLines: z.array(line).min(1).max(32).refine(rows => new Set(rows).size === rows.length).optional(),
   suite: taskPack,
   referenceNanoUsd: z.strictObject({ input: rate, read: rate, output: rate }),
   stopAtNanoUsd: z.int().positive(),
@@ -56,12 +58,24 @@ export async function runPairs({ suite, referenceNanoUsd: price, stopAtNanoUsd }
 function readConfig(path: string) {
   const file = readInstruction(projectRoot(dirname(path)), basename(path))
   if (!file || 'issue' in file) throw new CandidateError('Cannot read the task pack.')
-  return config.parse(JSON.parse(file.text))
+  try {
+    return config.parse(JSON.parse(file.text))
+  } catch {
+    throw new CandidateError('Check the task pack format, required lines, tasks and rates.')
+  }
 }
 
 export function prepare(session: ReturnType<typeof openSession>, candidateId: string, tasks: string) {
   const instructions = session.trialInputs(candidateId)
-  return { candidateId, client, model, mode: 'explicit-local' as const, instructions, tasks: readConfig(tasks) }
+  const pack = readConfig(tasks)
+  if (pack.requiredLines) {
+    for (const arm of ['baseline', 'candidate'] as const) {
+      const lines = new Set(instructions[arm].split(/\r\n?|\n/))
+      const missing = pack.requiredLines.findIndex(line => !lines.has(line))
+      if (missing >= 0) throw new CandidateError('Missing required line ' + (missing + 1) + ' in ' + arm + '.')
+    }
+  }
+  return { candidateId, client, model, mode: 'explicit-local' as const, instructions, tasks: pack }
 }
 
 export async function trial(project: string, options: {
@@ -91,6 +105,7 @@ export async function trial(project: string, options: {
       planId, candidateId: plan.candidateId, model, mode: plan.mode, billing: 'unavailable' as const,
       clientDigest: plan.clientDigest, modelDigest: plan.modelDigest,
       referenceNanoUsd: plan.tasks.referenceNanoUsd, stopAtNanoUsd: plan.tasks.stopAtNanoUsd,
+      requiredLineCount: plan.tasks.requiredLines?.length ?? 0,
       maxPassLoss: plan.tasks.suite.maxPassLoss,
       policy: plan.tasks.suite.tasks.map(({ id, allowLoss }) => ({ id, allowLoss })),
     }
@@ -119,6 +134,7 @@ export type LocalResult = {
   modelDigest: string
   referenceNanoUsd: Config['referenceNanoUsd']
   stopAtNanoUsd: number
+  requiredLineCount?: number
   maxPassLoss: number
   policy: { id: string, allowLoss: boolean }[]
   result: Awaited<ReturnType<typeof runPairs>>

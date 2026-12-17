@@ -137,6 +137,9 @@ test('a result must be produced by the runner for this candidate and cannot be e
   const { verificationId } = session.call('submit_verification', { ...ref, text: 'Review partial failures' })
   const report = session.exportReport(verificationId)
   assert.deepEqual(report.localTrial.result, result)
+  const guarded = session.record({ ...exampleReceipt(candidateId, result), requiredLineCount: 2 })
+  const note = session.call('submit_verification', { candidateId, resultId: guarded, text: 'reviewed' })
+  assert.match(showSummary(session.exportReport(note.verificationId)), /Required lines present in both versions  2/)
   assert.equal(report.localTrial.result.attempts.length, 4)
   assert.equal(saved.length, 4)
   const checkpoint = session.call('submit_verification', { candidateId, resultId: saved[0], text: 'None yet' })
@@ -153,4 +156,45 @@ test('a result must be produced by the runner for this candidate and cannot be e
   assert.equal(partial.verdict, 'incomplete')
   assert.equal(partial.attempts.length, 2)
   assert.doesNotMatch(JSON.stringify(partial), /Label\?|RED|BLUE/)
+})
+
+test('operator-required lines must survive in both versions before any local model check', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimto-lines-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const path = join(dir, 'tasks.json')
+  const required = 'Respond with a single word.'
+  const original = 'Run lint.\r\n' + required + '\r\n' + required
+  const preview = (candidate, requiredLines) => {
+    writeFileSync(path, JSON.stringify({ ...config, requiredLines }))
+    return prepare({ trialInputs: () => ({ baseline: original, candidate }) }, 'example', path)
+  }
+  const lines = ['Run lint.', required]
+  assert.deepEqual(preview(required + '\rRun lint.', lines).tasks.requiredLines, lines)
+  const plan = preview(required + '\nRun lint.\n', lines)
+  assert.deepEqual(plan.tasks.requiredLines, lines)
+  for (const replacement of ['', 'Do not ' + required, required + ' ', required.toLowerCase()]) {
+    assert.throws(() => preview('Run lint.\n' + replacement, lines), { message: 'Missing required line 2 in candidate.' })
+  }
+  assert.throws(() => preview('new', ['new']), { message: 'Missing required line 1 in baseline.' })
+  const tooMany = Array.from({ length: 33 }, (_, i) => String(i))
+  for (const invalid of [[], tooMany, [' '], ['a\tb'], ['a\rb'], ['a\u2028b'], [required, required], ['two\nlines'], ['\u0000'], ['\u200b'], ['\ud800'], ['a'.repeat(4097)]]) {
+    assert.throws(() => preview('new', invalid), /task pack format/)
+  }
+})
+
+test('a leading UTF-8 BOM is decoded consistently for protected lines in a real session', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'trimto-bom-'))
+  const root = join(dir, 'project')
+  const tasks = join(dir, 'tasks.json')
+  mkdirSync(root)
+  writeFileSync(join(root, 'CLAUDE.md'), '\uFEFFRequired.\r\nExtra.')
+  writeFileSync(tasks, JSON.stringify({ ...config, requiredLines: ['Required.'] }))
+  const session = openSession(root, join(dir, 'archive'))
+  t.after(() => { session.close(); rmSync(dir, { recursive: true, force: true }) })
+  const { snapshotId } = session.call('audit_summary', {})
+  const { reportId } = session.call('submit_report', { snapshotId, text: 'Remove extra text' })
+  const { candidateId } = session.call('propose_change',
+    { snapshotId, reportId, path: 'CLAUDE.md', text: '\uFEFFRequired.' })
+  assert.deepEqual(prepare(session, candidateId, tasks).instructions,
+    { baseline: 'Required.\r\nExtra.', candidate: 'Required.' })
 })
