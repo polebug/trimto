@@ -1,3 +1,4 @@
+import { showSummary } from '../dist/src/app/summary.js'
 import { exampleReceipt } from './receipt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -138,6 +139,16 @@ test('a result must be produced by the runner for this candidate and cannot be e
   assert.deepEqual(report.localTrial.result, result)
   assert.equal(report.localTrial.result.attempts.length, 4)
   assert.equal(saved.length, 4)
+  const checkpoint = session.call('submit_verification', { candidateId, resultId: saved[0], text: 'None yet' })
+  const summary = showSummary(session.exportReport(checkpoint.verificationId))
+  assert.match(summary, /Incomplete evidence  in-progress/)
+  assert.match(summary, /candidate  no recorded attempts/)
+  assert.doesNotMatch(summary, /0\/0|None yet/)
+  const interrupted = await runPairs(config, instructions, async () => { throw new Error('unavailable') })
+  const failed = session.call('submit_verification', { candidateId, resultId: record(interrupted), text: 'unverified' })
+  const details = showSummary(session.exportReport(failed.verificationId))
+  assert.match(details, /incomplete usage  cost unknown/)
+  assert.match(details, /label  baseline  unverified-local-run/)
   const partial = session.call('get_result', { candidateId, resultId: saved[2] }).localTrial.result
   assert.equal(partial.verdict, 'incomplete')
   assert.equal(partial.attempts.length, 2)

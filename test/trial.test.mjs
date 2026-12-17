@@ -41,6 +41,10 @@ test('a lost critical task cannot hide behind a new pass or a cheaper total', ()
 })
 
 test('unknowns and missing receipts take precedence over every other outcome', () => {
+  const noBaseline = evaluateTrial(pack, pair('0110', [3, 2, 1, 2]))
+  assert.equal(noBaseline.verdict, 'incomplete')
+  assert.equal(noBaseline.candidate.passed, 2)
+  assert.equal(noBaseline.candidate.perPass, null)
   const runs = pair('1001', [5, 0, 0, 5])
   assert.equal(evaluateTrial(pack, runs).verdict, 'regressed')
   assert.equal(evaluateTrial(pack, runs).candidate.perPass, null)

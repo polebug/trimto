@@ -23,7 +23,10 @@ function showAudit(report: Audit) {
       (file.issue ? '  ' + file.issue + '  file size ' + bytes(file.fileBytes) : ''))
   }
   for (const gap of report.gaps) lines.push('  unknown     ' + gap)
-  if (!report.thresholdBytes) lines.push('Set --threshold <bytes> to flag files for review.')
+  lines.push('Codex and agy are in development. This scan only checks Claude Code project instructions.')
+  if (!report.files.length) {
+    lines.push('No root instructions to measure. Check the launch directory or try the sample report with trimto demo.')
+  } else if (!report.thresholdBytes) lines.push('Set --threshold <bytes> to flag files for review.')
   if (report.files.some(file => file.state === 'suspected')) {
     lines.push('Review repeated instructions. Preserve required checks and test affected workflows.')
   }
@@ -175,13 +178,19 @@ program.command('session <project>')
   .requiredOption('--store <directory>', 'private directory outside the project')
   .option('--threshold <bytes>', 'same threshold for all requests', threshold)
   .option('--export <verificationId>', 'export the report for a current baseline')
+  .option('--summary', 'with --export, print program evidence without agent prose')
   .action(async (project, options) => {
+    if (options.summary && options.export === undefined) throw new CandidateError('Use --summary with --export <verificationId>.')
     const { openSession } = await import('./app/session.ts')
     try {
       const session = openSession(project, options.store, options.threshold)
       try {
         if (options.export !== undefined) {
-          console.log(JSON.stringify(session.exportReport(options.export)))
+          const report = session.exportReport(options.export)
+          if (options.summary) {
+            const { showSummary } = await import('./app/summary.ts')
+            console.log(showSummary(report))
+          } else console.log(JSON.stringify(report))
           return
         }
         const request = JSON.parse(await stdin())

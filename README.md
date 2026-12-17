@@ -27,7 +27,9 @@ npm ci
 npm run demo
 ```
 
-The demo creates two temporary directories, runs the compiled CLI, then removes the directories. One contains a synthetic instruction file with a repeated paragraph. The other keeps one copy.
+The installed `trimto demo --json` labels its prewritten text as `exampleNotes`. An actual session export keeps agent-written text under `agentDrafts`.
+
+The source demo creates two temporary directories, runs the compiled CLI, then removes the directories. One contains a synthetic instruction file with a repeated paragraph. The other keeps one copy.
 
 ```text
 Startup instructions  9506 B → 361 B
@@ -147,6 +149,8 @@ Send `{"name":"audit_summary","arguments":{}}` on stdin. The response includes a
 
 The agent should deliver the report before proposing an edit. Submit only authorized text. Reusing a proposal is idempotent. To export JSON, add `--export <verificationId>` to the session command before changing the project. The `agentDrafts` field contains unverified prose. Only the program supplies `facts`. A changed baseline or mismatched threshold requires a new audit. Sessions never write the proposal to your project.
 
+For a terminal summary, append `--summary` to `session --export <verificationId>` with the same project, store and threshold. The summary omits all agent prose. It shows only the selected comparison and reports any linked local attempts, cache-inclusive input tokens, output tokens and illustrative costs. Incomplete runs retain observed counts but the summary withholds cost per pass. Per-pass costs appear as exact fractions in billionths of USD. Use the full JSON to check the rates, per-attempt counters and evidence behind each number.
+
 Session stores limit each new database to 16,384 pages (normally 64 MiB). Export before the limit and start a new store when full. The database file uses mode 0600. The experimental SQLite warning, if present, goes to stderr.
 
 ## Connect an agent over MCP
@@ -187,7 +191,7 @@ Read both instruction texts, expected answers, client and model digests and the 
 
 - The pack allows 1–12 unique task IDs. Each task runs once per variant, alternating the starting variant. Whitespace at each end of the answer is ignored. Loss of any previously passing task blocks improvement unless you explicitly set its `allowLoss` and set the overall `maxPassLoss` before the run.
 - The example rates are **illustrative** billionths of USD per token. `input` excludes cache reads, `read` counts them separately. `stopAtNanoUsd` pauses scheduling when the previous highest cost times the remaining attempts in the pair would exceed the remaining reference budget. The first attempt has no observed bound. This forecast can overshoot.
-- The JSON result lists attempts, gaps, gains and losses. Unit cost includes failed attempts, divided by passes. No baseline pass, uncertain loading or missing costs give `incomplete`. A blocked loss, zero candidate passes or higher cost per pass without more passes gives `regressed`. A lower cost per pass within tolerance is `promising`. Other results are `unchanged`. Cache warmth and model variability can skew a single pair. Never infer actual bills or automatically adopt an edit.
+- The JSON result lists attempts, gaps, gains and losses. Unit cost includes failed attempts, divided by passes. No baseline pass, uncertain loading or missing costs give `incomplete`. With zero baseline passes, new results omit unit costs for both arms. A blocked loss, zero candidate passes or higher cost per pass without more passes gives `regressed`. A lower cost per pass within tolerance is `promising`. Other results are `unchanged`. Cache warmth and model variability can skew a single pair. Never infer actual bills or automatically adopt an edit.
 
 A completed final attempt may exceed the reference forecast. The result flags this with `referenceExceeded`. Partial runs that pause before another attempt remain incomplete. The pilot requires the final Ollama stream event counters and a single matching copy of the supplied instructions in the system message. Incompatible responses stop the comparison.
 

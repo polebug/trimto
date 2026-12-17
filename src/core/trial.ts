@@ -70,7 +70,10 @@ export function evaluateTrial(plan: TaskPack, rows: Attempt[], stopped?: string)
   }
   const baseline = totals('baseline')
   const candidate = totals('candidate')
-  if (!baseline.passed) gaps.add('no-baseline-pass')
+  if (!baseline.passed) {
+    gaps.add('no-baseline-pass')
+    candidate.perPass = null
+  }
   const lost: string[] = []
   const gained: string[] = []
   const blocked: string[] = []

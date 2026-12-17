@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { exampleTrial } from './receipt.mjs'
 import { openSession } from '../dist/src/app/session.js'
 
 function setup(t) {
@@ -126,4 +127,35 @@ test('an alternate path to the project cannot host the archive', t => {
   const same = openSession(upper, store)
   t.after(same.close)
   assert.equal(same.call('audit_summary', {}).snapshotId, snapshotId)
+})
+
+test('the operator sees program evidence without contradictory drafts or private inputs', async t => {
+  const { root, store } = setup(t)
+  const session = openSession(root, store)
+  t.after(session.close)
+  const { snapshotId } = session.call('audit_summary', {})
+  const { reportId } = session.call('submit_report', { snapshotId, text: 'unverified claim' })
+  const { candidateId } = session.call('propose_change', { snapshotId, reportId, path: 'CLAUDE.md', text: 'new' })
+  const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
+  const args = [script, 'session', root, '--store', store, '--summary']
+  const missing = spawnSync(process.execPath, args, { input: '', encoding: 'utf8' })
+  assert.equal(missing.status, 1)
+  assert.match(missing.stderr, /--export/)
+  function summary(resultId) {
+    const { verificationId } = session.call('submit_verification',
+      { candidateId, resultId, text: 'Unconditional savings of $500.' })
+    const output = spawnSync(process.execPath, [...args, '--export', verificationId], { encoding: 'utf8' })
+    assert.equal(output.status, 0, output.stderr)
+    assert.match(output.stdout, new RegExp(verificationId))
+    assert.doesNotMatch(output.stdout, /savings of|unverified claim|confidential baseline|Unconditional/)
+    return output.stdout
+  }
+  assert.match(summary(), /Static only/)
+  const resultId = session.record(await exampleTrial(candidateId))
+  const text = summary(resultId)
+  assert.ok(text.includes(resultId))
+  assert.match(text, /Preliminary verdict  unchanged/)
+  assert.match(text, /candidate  2\/2 passed  input incl. reads 2  output 2  total 60  per pass 60\/2/)
+  assert.match(text, /actual billing unknown/)
+  assert.match(text, /second  candidate  pass/)
 })

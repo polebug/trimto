@@ -73,9 +73,14 @@ export function openSession(directory: string, store: string, threshold?: number
   function linked({ candidateId, resultId }: { candidateId: string, resultId?: string }) {
     if (!resultId) return {}
     const saved = z.object({
-      kind: z.literal('local-trial'), candidateId: z.literal(candidateId), localTrial: z.unknown(),
+      kind: z.literal('local-trial'), candidateId: z.literal(candidateId),
+      localTrial: z.looseObject({
+        candidateId: z.literal(candidateId), mode: z.literal('explicit-local'), billing: z.literal('unavailable'),
+        result: z.looseObject({ kind: z.literal('trimto.trial.v1') }),
+      }),
     }).parse(db.read(resultId))
-    return { resultId, localTrial: saved.localTrial }
+    // Only record() writes the local-trial envelope to this private, content-addressed archive.
+    return { resultId, localTrial: saved.localTrial as LocalResult }
   }
 
   function call(name: string, input: unknown) {

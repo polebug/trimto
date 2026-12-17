@@ -25,7 +25,13 @@ function run(cwd, ...args) {
 }
 
 test('no instructions means unknown, while an empty file is zero bytes', t => {
-  const empty = audit(project(t))
+  const root = project(t)
+  const card = run(root, 'audit')
+  assert.equal(card.status, 0)
+  assert.match(card.stdout, /Codex and agy are in development/)
+  assert.match(card.stdout, /No root instructions.*trimto demo/)
+  assert.doesNotMatch(card.stdout, /no issues|no problems|clear/i)
+  const empty = audit(root)
   assert.equal(empty.graphStartupBytes, null)
   assert.deepEqual(empty.gaps, ['no-root-instructions'])
   const file = audit(project(t, { 'CLAUDE.md': '' }))

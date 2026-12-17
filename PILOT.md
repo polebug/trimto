@@ -35,8 +35,7 @@ sh node_modules/trimto/examples/local-ollama.sh
 Keep that server in its own terminal. In the installation directory, copy the sample without overwriting existing tasks.
 
 ```sh
-umask 077
-cp -n node_modules/trimto/examples/local-tasks.json tasks.json
+( umask 077 && cp -n node_modules/trimto/examples/local-tasks.json tasks.json )
 ```
 
 Edit `tasks.json` to set your own questions, expected answers, illustrative token rates and scheduling threshold. Obtain the candidate ID from the actual tool response. The following example assumes your candidate ID is in `candidateId`.
@@ -50,12 +49,13 @@ Review the displayed plan before entering any confirmation. Cancellation must la
 
 ## Final record
 
-Give the same agent only the candidate and result IDs you want it to inspect. Request `get_result` and check each attempted task, lost passes, gaps, client and model digests, cache use, total reference cost and cost per pass. Ask it to record its own verification note through `submit_verification` with the same IDs. Export before applying the change.
+Give the same agent only the candidate and result IDs you want it to inspect. Request `get_result` and check each attempted task, lost passes, gaps, client and model digests, cache use, total reference cost and cost per pass. Ask it to record its own verification note through `submit_verification` with the same IDs. Export before applying the change. First check the program's summary against the agent's advice, then save the full JSON including the agent drafts to a fresh file.
 
 ```sh
-umask 077
 trimto session /path/to/project --store /private/path/trimto-state --threshold 8192 \
-  --export "$verificationId" > private-report.json
+  --export "$verificationId" --summary
+( umask 077 && set -C && trimto session /path/to/project --store /private/path/trimto-state --threshold 8192 \
+  --export "$verificationId" > private-report.json )
 ```
 
 Store the corresponding usage summaries separately. Report any earlier failures, task changes and unexpected permissions. A crash, missing measurement or unverified load precludes an improvement claim. There is no automatic edit or adoption. Stop the local server after use. Close your MCP session and remove private state when you no longer need it.
