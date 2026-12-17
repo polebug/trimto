@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander'
+import { basename, dirname } from 'node:path'
+import { priceTable } from './core/prices.ts'
+import { projectRoot, readInstruction } from './local/project.ts'
 import { audit, CandidateError, recheck, recheckText, type Audit } from './app/audit.ts'
 import { compact } from './app/compact.ts'
 import type { summarizeRequests } from './adapters/claude/usage.ts'
@@ -52,6 +55,7 @@ function showRecheck(result: ReturnType<typeof recheck>) {
 
 function showUsage(report: ReturnType<typeof summarizeRequests>) {
   const counts = report.observed
+  const value = report.tokenEstimate.nanoUsd?.padStart(10, '0')
   return [
     'Claude Code · supplied request events only',
     'Observed requests  ' + report.requests + '  repeated rows  ' + report.repeatedRows,
@@ -62,6 +66,8 @@ function showUsage(report: ReturnType<typeof summarizeRequests>) {
       '  cache writes  ' + (counts?.cacheWriteTokens ?? 'unknown'),
     'Output tokens  ' + (counts?.outputTokens ?? 'unknown'),
     'Client estimate (USD millionths)  ' + (report.clientEstimateUsdMicros ?? 'unknown'),
+    'Token estimate (USD)  ' + (value ? value.slice(0, -9) + '.' + value.slice(-9) : 'unknown  ' + report.tokenEstimate.gaps.join(', ')),
+    'Rates  ' + report.tokenEstimate.table,
     'Partial and interrupted records may be incomplete. Actual billing is unknown.',
   ].join('\n')
 }
@@ -123,10 +129,20 @@ inspection('recheck <baseline> <candidate>', 'Compare directories or use - for a
     print(result, opts)
   })
 
+function readPrices(path: string) {
+  try {
+    const file = readInstruction(projectRoot(dirname(path)), basename(path))
+    if (file && 'text' in file) return priceTable.parse(JSON.parse(file.text))
+  } catch { /* Never print the table or path. */ }
+  throw new RangeError('Supply a valid local token price table.')
+}
+
 command('usage', 'Read flattened Claude Code api_request JSONL on stdin (8 MiB max)')
+  .option('--rates <file>', 'replace the bundled token prices with a local JSON table')
   .action(async opts => {
     const { summarizeRequests } = await import('./adapters/claude/usage.ts')
-    const result = summarizeRequests(await stdin())
+    const prices = opts.rates === undefined ? undefined : readPrices(opts.rates)
+    const result = summarizeRequests(await stdin(), prices)
     console.log(opts.json ? JSON.stringify(result) : showUsage(result))
   })
 

@@ -95,3 +95,15 @@ npm --prefix rule-kit run test:rule -- instruction-bloat
 ```
 
 The [budget forecast](src/core/budget.ts) is a tested scheduling heuristic for future paired trials. It cannot authorize spending or enforce a cap. Paid execution, automated task evaluation, persisted snapshots and MCP access are outside this build.
+
+### Price observed tokens offline
+
+`usage` also reports a standard global token-only estimate at [Anthropic list prices](https://platform.claude.com/docs/en/about-claude/pricing). The [bundled snapshot](src/core/prices.ts) covers three exact model IDs. It reprices all submitted requests at the same rates. It excludes add-ons, region premiums, discounts and subscriptions. The client estimate and actual billing remain separate.
+
+`tokenEstimate.nanoUsd` is an exact decimal integer string in billionths of a US dollar. Missing models, fast mode, unknown cache write lifetimes and incomplete records suppress the total. Only an explicit `speed: "normal"` is priced. Other or missing speed values leave counts available. For writes, supply both `cache_creation_5m_tokens` and `cache_creation_1h_tokens` matching the total. A missing duration breakdown leaves observed counts available.
+
+Use `trimto usage --rates prices.json --json < requests.jsonl` to replace the whole table for one invocation. Supply nonnegative integer billionths of a dollar per token. The output identifies a local table by digest. Model IDs are matched exactly, including provider prefixes. Use a regular UTF-8 file up to 1 MiB with a simple filename.
+
+```json
+{"example-model":{"input":1000,"read":100,"write5m":1250,"write1h":2000,"output":5000}}
+```

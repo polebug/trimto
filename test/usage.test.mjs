@@ -6,7 +6,7 @@ import { summarizeRequests } from '../dist/src/adapters/claude/usage.js'
 import { forecast } from '../dist/src/core/budget.js'
 
 const event = {
-  'event.name': 'api_request', model: 'mock-model', request_id: 'request-one',
+  'event.name': 'api_request', model: 'mock-model', speed: 'normal', request_id: 'request-one',
   input_tokens: 30, cache_read_tokens: 60, cache_creation_tokens: 10,
   cache_creation_5m_tokens: 7, cache_creation_1h_tokens: 3,
   output_tokens: 8, cost_usd_micros: 230,
@@ -92,4 +92,83 @@ test('budget forecast considers a complete pair, pending spend and a rising peak
   assert.equal(forecast({ ...plan, previous: [] }).status, 'unknown')
   assert.equal(forecast({ ...plan, pending: 1400000n, previous: [] }).status, 'pause')
   assert.throws(() => forecast({ ...plan, settled: -1n }), RangeError)
+})
+
+test('pinned token pricing separates client estimates, TTLs, duplicates and missing prices', () => {
+  const sonnet = { ...event, model: 'claude-sonnet-4-6' }
+  const priced = (...rows) => summarizeRequests(lines(...rows)).tokenEstimate
+  assert.equal(priced(sonnet, sonnet).nanoUsd, '272250')
+  assert.equal(priced(event).nanoUsd, null)
+  assert.deepEqual(priced(event).gaps, ['unknown-model'])
+  assert.equal(priced({ ...sonnet, speed: 'fast' }).nanoUsd, null)
+  assert.equal(priced({ ...sonnet, request_status: 'failed' }).nanoUsd, null)
+  assert.equal(priced(sonnet, { ...sonnet, cache_creation_5m_tokens: 6 }).nanoUsd, null)
+  for (const write of [0, 1, undefined]) {
+    const missing = { ...sonnet, cache_creation_5m_tokens: write, cache_creation_1h_tokens: 0 }
+    assert.deepEqual(priced(missing).gaps, ['unknown-cache-lifetime'])
+    assert.equal(summarizeRequests(lines(missing)).observed.cacheWriteTokens, 10)
+  }
+  const huge = { ...sonnet, output_tokens: Number.MAX_SAFE_INTEGER }
+  assert.equal(priced(huge).nanoUsd, (9007199254740991n * 15000n + 152250n).toString())
+})
+
+test('local rates replace the entire table and never echo names or invalid input', async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'trimto-rates-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const path = join(dir, 'prices.json')
+  const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
+  const run = data => {
+    writeFileSync(path, JSON.stringify(data))
+    return spawnSync(process.execPath, [script, 'usage', '--json', '--rates', path], {
+      input: lines(event), encoding: 'utf8',
+    })
+  }
+  const result = run({ 'mock-model': { input: 2, read: 1, write5m: 3, write1h: 4, output: 5 } })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(result.stdout).tokenEstimate.nanoUsd, '193')
+  assert.doesNotMatch(result.stdout, /mock-model|prices.json/)
+  const invalid = run({ secret: { input: -1 } })
+  assert.equal(invalid.status, 1)
+  assert.doesNotMatch(invalid.stderr, /secret|prices.json/)
+})
+
+test('one million standard input tokens, zero writes and absent or unrecognized speed', () => {
+  for (const [model, dollars] of [
+    ['claude-opus-4-6', 5], ['claude-sonnet-4-6', 3], ['claude-haiku-4-5-20251001', 1],
+  ]) {
+    const row = { ...event, model, input_tokens: 1000000, output_tokens: 0, cache_read_tokens: 0,
+      cache_creation_tokens: 0, cache_creation_5m_tokens: undefined, cache_creation_1h_tokens: undefined }
+    const result = summarizeRequests(lines(row))
+    assert.equal(result.tokenEstimate.nanoUsd, String(dollars * 1e9))
+    assert.equal(result.tokenEstimate.table, 'anthropic-standard-2026-12-17')
+    for (const speed of [undefined, 'other']) {
+      const unpriced = summarizeRequests(lines({ ...row, speed }))
+      assert.equal(unpriced.observed.inputTokens, 1000000)
+      assert.equal(unpriced.tokenEstimate.nanoUsd, null)
+    }
+  }
+})
+
+test('CLI refuses empty rates paths and handles provider IDs and key order', async t => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'trimto-local-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  const model = 'provider/a:b@version[1m]'
+  const price = { input: 2, read: 1, write5m: 3, write1h: 4, output: 5 }
+  const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
+  const run = name => spawnSync(process.execPath, [script, 'usage', '--rates', name], {
+    input: lines({ ...event, model }), cwd: dir, encoding: 'utf8',
+  })
+  assert.equal(run('').status, 1)
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ [model]: price, other: price }))
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ other: price, [model]: price }))
+  const first = run('a.json')
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stdout, /0\.000000193/)
+  assert.equal(first.stdout, run('b.json').stdout)
 })

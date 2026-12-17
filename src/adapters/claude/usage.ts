@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { digest } from '../../local/project.ts'
+import { priceVersion, standard, tokenPrice, type Prices } from '../../core/prices.ts'
 
 // One export, one account. Accept flattened Claude Code api_request attributes,
 // never transcripts, parent spans, or tool payloads. Strip unselected metadata.
@@ -12,6 +13,9 @@ const request = z.object({
   input_tokens: count,
   cache_read_tokens: count,
   cache_creation_tokens: count,
+  cache_creation_5m_tokens: count.optional(),
+  cache_creation_1h_tokens: count.optional(),
+  speed: z.string().max(64).optional(),
   output_tokens: count,
   cost_usd_micros: count.optional(),
   request_status: z.enum(['cancelled', 'failed']).optional(),
@@ -23,7 +27,8 @@ function sum(...values: number[]) {
   return n
 }
 
-export function summarizeRequests(jsonl: string) {
+export function summarizeRequests(jsonl: string, prices: Prices = standard) {
+  const byModel = new Map(Object.entries(prices).map(([name, price]) => [digest(name), price]))
   const db = new DatabaseSync(':memory:')
   try {
     db.exec('CREATE TABLE requests (id TEXT PRIMARY KEY, counters TEXT) STRICT')
@@ -63,12 +68,14 @@ export function summarizeRequests(jsonl: string) {
     let written = 0
     let output = 0
     let estimate: number | null = 0
+    let total = 0n
+    const gaps = new Set<string>()
     for (const { counters } of db.prepare('SELECT counters FROM requests').iterate()) {
       if (typeof counters !== 'string') {
         conflicts++
         continue
       }
-      const row: z.infer<typeof request> = JSON.parse(counters)
+      const row: Omit<z.infer<typeof request>, 'model' | 'request_id'> & { modelHash: string } = JSON.parse(counters)
       requests++
       if (row.request_status) interrupted++
       ordinary = sum(ordinary, row.input_tokens)
@@ -76,7 +83,16 @@ export function summarizeRequests(jsonl: string) {
       written = sum(written, row.cache_creation_tokens)
       output = sum(output, row.output_tokens)
       estimate = row.cost_usd_micros === undefined || estimate === null ? null : sum(estimate, row.cost_usd_micros)
+      const cost = tokenPrice(byModel.get(row.modelHash), {
+        input: row.input_tokens, read: row.cache_read_tokens, output: row.output_tokens,
+        write: row.cache_creation_tokens, write5m: row.cache_creation_5m_tokens, write1h: row.cache_creation_1h_tokens,
+      })
+      if (row.speed !== 'normal') gaps.add(row.speed ? 'unsupported-speed' : 'unknown-speed')
+      if (cost.gap) gaps.add(cost.gap)
+      else total += cost.nanoUsd
     }
+    if (!requests) gaps.add('no-requests')
+    if (invalidRows || conflicts || interrupted) gaps.add('incomplete-records')
     return {
       kind: 'trimto.usage.v1', source: 'claude-code.api_request',
       requests, repeatedRows, invalidRows, conflicts, interrupted,
@@ -85,6 +101,10 @@ export function summarizeRequests(jsonl: string) {
         cacheReadTokens: read, cacheWriteTokens: written, outputTokens: output,
       } : null,
       clientEstimateUsdMicros: requests && !conflicts && !invalidRows && !interrupted ? estimate : null,
+      tokenEstimate: {
+        table: prices === standard ? priceVersion : 'local-' + digest(JSON.stringify([...byModel].sort(([a], [b]) => a.localeCompare(b)))),
+        nanoUsd: gaps.size ? null : total.toString(), gaps: [...gaps].sort(),
+      },
       unavailable: ['billing', 'taskOutcomes', 'savings'],
     }
   } finally {
