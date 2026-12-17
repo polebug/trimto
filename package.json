@@ -1,6 +1,6 @@
 {
   "name": "trimto",
-  "version": "0.1.0-dev.0",
+  "version": "0.1.0-alpha.1",
   "private": true,
   "description": "Local evidence for auditing AI coding agents",
   "type": "module",
@@ -8,7 +8,10 @@
     "trimto": "dist/src/cli.js"
   },
   "files": [
-    "dist/"
+    "dist/",
+    "examples/local-ollama.sh",
+    "PILOT.md",
+    "examples/local-tasks.json"
   ],
   "engines": {
     "node": ">=22.18"
@@ -29,5 +32,6 @@
   "devDependencies": {
     "@types/node": "22.20.8",
     "typescript": "5.9.3"
-  }
+  },
+  "bundleDependencies": true
 }

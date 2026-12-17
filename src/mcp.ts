@@ -1,3 +1,4 @@
+import { version } from './version.ts'
 import { Readable } from 'node:stream'
 import { isAbsolute } from 'node:path'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -13,7 +14,7 @@ const descriptions: Record<keyof typeof operations, string> = {
   submit_report: 'After delivering the initial audit to the user, record your unverified report text.',
   propose_change: 'Preview a complete replacement for one listed path after submitting your report. Does not edit the project.',
   propose_trial: 'Check a candidate for local testing. The user must separately choose tasks and confirm in a terminal.',
-  get_result: 'Retrieve static facts and optionally an approved local result by resultId.',
+  get_result: 'Retrieve static facts and optionally a terminal-recorded local result by resultId.',
   submit_verification: 'Record a separate unverified verification note for a candidate.',
 }
 
@@ -31,7 +32,7 @@ async function* validInput() {
 export async function serve(project: string, store: string, threshold?: number) {
   if (!isAbsolute(project) || !isAbsolute(store)) throw new CandidateError('Use absolute project and store paths.')
   const session = openSession(project, store, threshold)
-  const server = new Server({ name: 'trimto', version: '0.1.0-dev.0' }, { capabilities: { tools: {} } })
+  const server = new Server({ name: 'trimto', version }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: Object.entries(operations)
       .filter(([name]) => name !== 'propose_trial' || process.platform === 'darwin')

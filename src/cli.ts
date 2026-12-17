@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path'
 import { priceTable } from './core/prices.ts'
 import { projectRoot, readInstruction } from './local/project.ts'
 import { audit, CandidateError, recheck, recheckText, type Audit } from './app/audit.ts'
+import { version } from './version.ts'
 import { compact } from './app/compact.ts'
 import type { summarizeRequests } from './adapters/claude/usage.ts'
 
@@ -100,7 +101,7 @@ async function readCandidate() {
   }
 }
 
-const program = new Command().name('trimto').description('Inspect local coding-agent evidence offline')
+const program = new Command().name('trimto').version(version).description('Inspect local coding-agent evidence')
 function command(name: string, description: string) {
   return program.command(name).description(description).option('--json', 'emit structured evidence')
 }
@@ -115,6 +116,18 @@ function print(report: Audit | ReturnType<typeof recheck>, options: { compact?: 
   else if (options.json) console.log(JSON.stringify(report))
   else console.log('before' in report ? showRecheck(report) : showAudit(report))
 }
+
+command('demo', 'Try an offline audit and preview on synthetic instructions')
+  .action(async options => {
+    const { demo } = await import('./app/demo.ts')
+    const report = demo()
+    if (options.json) console.log(JSON.stringify(report))
+    else console.log([
+      'Synthetic project · example threshold 8192 B',
+      showAudit(report.comparison.before), 'Prewritten example report\n' + report.exampleNotes.audit,
+      showRecheck(report.comparison), 'Prewritten example verification note\n' + report.exampleNotes.verification,
+    ].join('\n\n'))
+  })
 
 inspection('audit [project]', 'Inspect Claude Code instructions at one launch root')
   .action((project = '.', opts) => {
@@ -204,9 +217,10 @@ command('usage', 'Read Claude Code request JSONL on stdin (8 MiB max)')
 try {
   await program.parseAsync()
 } catch (error) {
-  const usage = process.argv[2] === 'usage'
-  console.error('trimto: ' + (error instanceof CandidateError || error instanceof RangeError ? error.message : usage
-    ? 'Could not read request records. Supply UTF-8 JSONL on stdin.'
+  const commandName = process.argv[2]
+  console.error('trimto: ' + (error instanceof CandidateError || error instanceof RangeError ? error.message
+    : commandName === 'demo' ? 'Cannot run the demo. Check temporary directory permissions and free space.'
+    : commandName === 'usage' ? 'Could not read request records. Supply UTF-8 JSONL on stdin.'
     : 'Cannot inspect the selected directory. Check the path and access permissions.'))
   process.exitCode = 1
 }

@@ -2,11 +2,25 @@
 
 TrimTo helps your coding agent investigate where tokens go. Run an offline audit, let your agent write a report, then check a proposed change. A reduction in instruction bytes is a lead to investigate. Verifying savings also requires real usage and task results.
 
-This development build supports a **root-level Claude Code instruction check** and an **offline request counter**. All commands run locally. Audit and recheck never start a model, change project files or send telemetry. Session and MCP commands store data only in a private directory you select.
+## Support and maintenance
+
+**Private alpha.** Use the [pilot guide](PILOT.md) to install the private tarball, check an authorized project and export a report. Runtime dependencies ship inside the private tarball. The bundled demo runs after installation with `trimto demo`. Node 22.18.0 was checked on macOS and Linux arm64. The local model experiment was tested on macOS with Node 22.22.2.
+
+| Capability | Current coverage | Limits |
+|---|---|---|
+| Claude Code audit | Default project root files, one instruction size rule | Static, uncalibrated. Unresolved imports and competing sources remain unknown. |
+| Claude Code usage | Filtered request attributes or terminal OTLP JSON logs | Standard token prices for selected model IDs. No automatic collection or invoice verification. |
+| Agent integration | CLI sessions and MCP stdio on POSIX | Operator grants one project and private store. MCP clients may send metadata to their model. |
+| Task comparison | Experimental Claude Code with local Ollama on macOS | Explicit instruction input and exact answer checks only. No paid runner. |
+| Codex and agy | In development | No runtime adapters or cross-agent totals in this build. |
+
+For a private build, start from a fresh source archive of the reviewed commit. Run `npm ci --ignore-scripts` and `npm pack` there. Inspect the archive, record its SHA-256 digest and test the offline installation before sharing it. Reusing a development directory can include obsolete output or modified dependencies.
+
+The maintainer reviews bundled rules, log mappings and rates. Submit a minimal synthetic regression test with a change. Preserve unknown and partial data when a provider changes format. Document the event source, client version and counter semantics. For rates, cite the provider, effective scope and date, update the snapshot ID and include independent unit examples. Use the rule kit in the source checkout to scaffold and test a rule. Do not include project files or account logs in contributions.
 
 ## Try the demo
 
-Use Node.js 22.18 or newer. The development build was tested on Node.js 22.22.2.
+From the source checkout, use Node.js 22.18 or newer.
 
 ```sh
 npm ci
@@ -34,7 +48,7 @@ node dist/src/cli.js audit /path/to/project --threshold 8192 --json
 node dist/src/cli.js recheck /path/to/project /path/to/candidate --threshold 8192
 ```
 
-Use `npm run --silent dev -- audit /path/to/project` during development. The `--json` option works on all three commands. Findings are data, so a completed scan can return exit code zero with coverage gaps. Check the reported states and gaps.
+Use `npm run --silent dev -- audit /path/to/project` during development. The `--json` option works on demo, audit, recheck and usage. Findings are data, so a completed scan can return exit code zero with coverage gaps. Check the reported states and gaps.
 
 For a short agent response, use `--compact` on `audit` or `recheck`. It emits JSON even without `--json` and takes precedence when both flags are present. The compact formats keep the original audit fingerprints, byte counts, file states, issues and coverage gaps. They list the active rule and threshold once. A recheck also includes every change and the combined delta. Use `--json` alone for per-file hashes, explanations and guidance.
 
@@ -84,7 +98,7 @@ For a private [OTLP JSON log export](https://opentelemetry.io/docs/specs/otlp/),
 trimto usage --otlp --json < claude-logs.jsonl
 ```
 
-The importer accepts the terminal service `claude-code`, reads `resourceLogs[].scopeLogs[].logRecords[].attributes` and selects `api_request` events. It ignores unrelated named events. Malformed envelopes, foreign resources, ambiguous selected attributes, missing request IDs and API errors increase `invalidRows` and suppress combined estimates. The importer cannot detect missing events, verify the account boundary or prove completeness. Tested with terminal version 2.1.336. The JSON report includes `format` set to `otlp-jsonl` or `flat-jsonl`. It does not persist raw exports or enable telemetry.
+The importer accepts the terminal service `claude-code`, reads `resourceLogs[].scopeLogs[].logRecords[].attributes` and selects `api_request` events. It ignores unrelated named events. Malformed envelopes, foreign resources, ambiguous selected attributes, missing request IDs and API errors increase `invalidRows` and suppress combined estimates. The importer cannot detect missing events, verify the account boundary or prove completeness. Tested with synthetic activity from terminal version 2.1.336. Other versions may use different event names and counters. The JSON report includes `format` set to `otlp-jsonl` or `flat-jsonl`. It does not persist raw exports or enable telemetry.
 
 The flattened example yields 100 input tokens, including 60 reads and 10 writes, plus 8 output tokens. The optional client estimate is in millionths of a US dollar. It is separate from actual billing.
 
@@ -94,7 +108,7 @@ The flattened example yields 100 input tokens, including 60 reads and 10 writes,
 
 ## Contribute
 
-Follow the [rule author guide](rule-kit/README.md). The CLI and tutorial share a [threshold definition](rule-kit/rules/instruction-bloat/rule.ts) and [evaluator](rule-kit/src/rule.ts). The CLI only imports reviewed modules bundled with TrimTo. Development commands execute TypeScript in your trusted checkout.
+In a source checkout, follow the rule author guide in `rule-kit/README.md`. The CLI and tutorial share the threshold definition in `rule-kit/rules/instruction-bloat/rule.ts` and the evaluator in `rule-kit/src/rule.ts`. The CLI only imports reviewed modules bundled with TrimTo. Development commands execute TypeScript in your trusted checkout.
 
 ```sh
 npm test
@@ -102,11 +116,11 @@ npm --prefix rule-kit run rules
 npm --prefix rule-kit run test:rule -- instruction-bloat
 ```
 
-The [budget forecast](src/core/budget.ts) is a tested scheduling heuristic for future paired trials. It cannot authorize spending or enforce a cap. Paid execution and automatic adoption are unavailable.
+The budget forecast in `src/core/budget.ts` is a tested scheduling heuristic for paired trials. It cannot authorize spending or enforce a cap. Paid execution and automatic adoption are unavailable.
 
 ### Price observed tokens offline
 
-`usage` also reports a standard global token-only estimate at [Anthropic list prices](https://platform.claude.com/docs/en/about-claude/pricing). The [bundled snapshot](src/core/prices.ts) covers three exact model IDs. It reprices all submitted requests at the same rates. It excludes add-ons, region premiums, discounts and subscriptions. The client estimate and actual billing remain separate.
+`usage` also reports a standard global token-only estimate at [Anthropic list prices](https://platform.claude.com/docs/en/about-claude/pricing). The bundled snapshot in `src/core/prices.ts` covers three exact model IDs. It reprices all submitted requests at the same rates. It excludes add-ons, region premiums, discounts and subscriptions. The client estimate and actual billing remain separate.
 
 `tokenEstimate.nanoUsd` is an exact decimal integer string in billionths of a US dollar. Missing models, fast mode, unknown cache write lifetimes and incomplete records suppress the total. Only an explicit `speed: "normal"` is priced. Other or missing speed values leave counts available. For writes, supply both `cache_creation_5m_tokens` and `cache_creation_1h_tokens` matching the total. A missing duration breakdown leaves observed counts available.
 
@@ -143,8 +157,8 @@ Configure an MCP stdio client to launch an installed TrimTo binary with absolute
 {
   "mcpServers": {
     "trimto": {
-      "command": "/absolute/path/to/trimto",
-      "args": ["mcp", "/path/to/project", "--store", "/private/path/trimto-state", "--threshold", "8192"]
+      "command": "/absolute/path/to/node",
+      "args": ["/absolute/path/to/node_modules/trimto/dist/src/cli.js", "mcp", "/path/to/project", "--store", "/private/path/trimto-state", "--threshold", "8192"]
     }
   }
 }
