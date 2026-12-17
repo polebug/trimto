@@ -129,6 +129,15 @@ inspection('recheck <baseline> <candidate>', 'Compare directories or use - for a
     print(result, opts)
   })
 
+program.command('mcp <project>')
+  .description('Serve local audit and proposal tools over MCP stdio')
+  .requiredOption('--store <directory>', 'private directory outside the project')
+  .option('--threshold <bytes>', 'same threshold for all requests', threshold)
+  .action(async (project, options) => {
+    const { serve } = await import('./mcp.ts')
+    await serve(project, options.store, options.threshold)
+  })
+
 program.command('session <project>')
   .description('Run one JSON audit session request on stdin or export an agent report')
   .requiredOption('--store <directory>', 'private directory outside the project')

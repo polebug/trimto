@@ -2,7 +2,7 @@
 
 TrimTo helps your coding agent investigate where tokens go. Run an offline audit, let your agent write a report, then check a proposed change. A reduction in instruction bytes is a lead to investigate. Verifying savings also requires real usage and task results.
 
-This development build supports a **root-level Claude Code instruction check** and an **offline request counter**. All commands run locally. They never start a model, change project files or send telemetry.
+This development build supports a **root-level Claude Code instruction check** and an **offline request counter**. All commands run locally. Audit and recheck never start a model, change project files or send telemetry. Session and MCP commands store data only in a private directory you select.
 
 ## Try the demo
 
@@ -94,7 +94,7 @@ npm --prefix rule-kit run rules
 npm --prefix rule-kit run test:rule -- instruction-bloat
 ```
 
-The [budget forecast](src/core/budget.ts) is a tested scheduling heuristic for future paired trials. It cannot authorize spending or enforce a cap. Paid execution, automated task evaluation, persisted snapshots and MCP access are outside this build.
+The [budget forecast](src/core/budget.ts) is a tested scheduling heuristic for future paired trials. It cannot authorize spending or enforce a cap. Paid execution and automatic adoption are unavailable.
 
 ### Price observed tokens offline
 
@@ -125,3 +125,24 @@ Send `{"name":"audit_summary","arguments":{}}` on stdin. The response includes a
 The agent should deliver the report before proposing an edit. Submit only authorized text. Reusing a proposal is idempotent. To export JSON, add `--export <verificationId>` to the session command before changing the project. The `agentDrafts` field contains unverified prose. Only the program supplies `facts`. A changed baseline or mismatched threshold requires a new audit. Sessions never write the proposal to your project.
 
 Session stores limit each new database to 16,384 pages (normally 64 MiB). Export before the limit and start a new store when full. The database file uses mode 0600. The experimental SQLite warning, if present, goes to stderr.
+
+## Connect an agent over MCP
+
+Configure an MCP stdio client to launch an installed TrimTo binary with absolute paths. Choose the project and private store yourself. Start a fresh server when changing access.
+
+```json
+{
+  "mcpServers": {
+    "trimto": {
+      "command": "/absolute/path/to/trimto",
+      "args": ["mcp", "/path/to/project", "--store", "/private/path/trimto-state", "--threshold", "8192"]
+    }
+  }
+}
+```
+
+Try asking your agent to **audit startup instructions, show the report first, preview one replacement, and explain remaining uncertainty**. The six tools correspond to the session operations above. The host grants that client access to one project's audit metadata and the ability to save private proposals and notes. No tool selects a new directory, retrieves source text, edits the project, approves spending or launches a trial. Keep the store and launch configuration outside the project and close the process to end access.
+
+TrimTo uses local pipes. Your MCP client can send returned evidence to its model provider. Review its permissions and allow only trusted clients. A client with its own shell or filesystem access can act outside these tools. Agent notes and suggestions are untrusted data.
+
+The MCP transport accepts up to 8 MiB of buffered UTF-8 and closes on invalid encoding or overflow. Report notes accept ordinary text and basic emoji. Invisible formatting characters, including joiners in some compound emoji, are rejected.

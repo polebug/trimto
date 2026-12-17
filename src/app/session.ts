@@ -6,7 +6,7 @@ import { projectRoot } from '../local/project.ts'
 
 const id = z.string().regex(/^[a-f0-9]{64}$/)
 const note = z.string().max(8192).transform(text => text.replaceAll('\r\n', '\n').trim())
-  .pipe(z.string().min(1).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Co}\p{Cn}\p{Variation_Selector}\u2028\u2029\uD800-\uDFFF]*$/u))
+  .pipe(z.string().min(1).regex(/^[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Cf}\p{Co}\p{Cn}\u2028\u2029\uFE00-\uFE0D\u{E0100}-\u{E01EF}\uD800-\uDFFF]*$/u))
 const edit = z.strictObject({ snapshotId: id, reportId: id, path: z.string().max(128), text: z.string().max(1048576) })
 export const operations = {
   audit_summary: z.strictObject({}),
