@@ -102,6 +102,51 @@ test('BOM and line endings can produce a format-only change', t => {
   assert.equal(diff.changes[0].change, 'format-only')
 })
 
+test('code examples and simple contact addresses count as literal instruction text', t => {
+  for (const text of [
+    'Contact dev+ops@example.org or <team@example.com> (ops@x.org).',
+    '说明 🚀 `@README.md` and ``@a ` @b``',
+    '~~~sh\r\n@script.sh\r\n~~~',
+    '````md\n@demo\n````',
+    'ops@example.org\r`@literal`\r~~~\r@code\r~~~',
+  ]) {
+    const root = project(t, { 'CLAUDE.md': text })
+    const result = audit(root, Buffer.byteLength(text))
+    assert.equal(result.graphStartupBytes, Buffer.byteLength(text), text)
+    assert.equal(result.files[0].state, 'suspected')
+  }
+})
+
+test('a single possible import keeps the result unknown, without exposing its target', t => {
+  for (const text of [
+    'ops@example.org\n@private.md',
+    '`@example` then @private.md then `@example`',
+    '@private.md\n```\n@code\n```',
+    '~~~\r\n@code\r\n~~~\r\n@private.md',
+    '```\n@private.md', '`@private.md', '\\`@private.md`',
+    '-@a.md', '1.@CLAUDE.md', 'foo.@a.json', 'a@..md', 'a..b@example.org', 'a@-bad.org',
+    '```\n`x`\n```~\n@private.md\n```', '~~~ @private.md\nexample\n~~~',
+    '`example\n@private.md`', '| `@private.md` |', '> `@private.md`',
+    'abc@private.md/details', 'x'.repeat(65536) + ' `@private.md`',
+    '> '.repeat(30000) + '`@private.md`',
+  ]) {
+    const root = project(t, { 'AGENTS.md': text, 'private.md': 'sensitive' })
+    const result = audit(root, 10)
+    assert.equal(result.graphStartupBytes, null, text.slice(0, 40))
+    assert.equal(result.files[0].issue, 'possible-import')
+    assert.doesNotMatch(JSON.stringify(result), /private\.md|sensitive/)
+  }
+})
+
+test('recheck cannot claim a byte delta when a literal becomes an import', t => {
+  const before = project(t, { 'CLAUDE.md': '`@guide.md`' })
+  const after = project(t, { 'CLAUDE.md': '@guide.md' })
+  const diff = recheck(before, after, 2)
+  assert.equal(diff.startupDelta, null)
+  assert.equal(diff.changes[0].before, 'suspected')
+  assert.equal(diff.changes[0].after, 'unknown')
+})
+
 test('missing, unreadable or unresolved evidence cannot clear a finding', t => {
   const a = project(t, { 'CLAUDE.md': 'abc' })
   for (const [content, issue] of [

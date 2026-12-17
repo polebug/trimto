@@ -1,5 +1,6 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
+import { possibleImport } from './imports.ts'
 import { digest, projectRoot, readInstruction, type Source } from '../../local/project.ts'
 
 export type Instruction = {
@@ -17,9 +18,7 @@ function describe(file: Source, source: Instruction['source'], ambiguous: boolea
   if ('issue' in file) {
     return { path, source, fileBytes: null, startupBytes: null, hash: null, normalizedHash: null, issue: file.issue }
   }
-  // Never follow project-supplied references. An ambiguous @ is a coverage
-  // gap, even if a full Markdown parser could rule out an import.
-  const issue = ambiguous ? 'ambiguous-entry' : file.text.includes('@') ? 'possible-import' : undefined
+  const issue = ambiguous ? 'ambiguous-entry' : possibleImport(file.text) ? 'possible-import' : undefined
   return {
     path, source, fileBytes: file.bytes, startupBytes: issue ? null : Buffer.byteLength(file.text),
     hash: file.hash, normalizedHash: digest(file.text.replace(/\r\n?/g, '\n')),
