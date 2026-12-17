@@ -1,3 +1,4 @@
+import { exampleTrial } from './receipt.mjs'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -9,7 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { openSession } from '../dist/src/app/session.js'
 
-test('MCP is confined to six session tools and agrees with the CLI on the same evidence', async t => {
+test('MCP is confined to session tools and agrees with the CLI on the same evidence', async t => {
   const area = mkdtempSync(join(tmpdir(), 'trimto-mcp-'))
   const root = join(area, 'project')
   const store = join(area, 'store')
@@ -30,7 +31,8 @@ test('MCP is confined to six session tools and agrees with the CLI on the same e
   await client.connect(transport)
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'audit_summary', 'get_evidence', 'get_result', 'propose_change', 'submit_report', 'submit_verification',
+    'audit_summary', 'get_evidence', 'get_result', 'propose_change',
+    ...(process.platform === 'darwin' ? ['propose_trial'] : []), 'submit_report', 'submit_verification',
   ])
   async function call(name, args) {
     const response = await client.callTool({ name, arguments: args })
@@ -47,10 +49,17 @@ test('MCP is confined to six session tools and agrees with the CLI on the same e
   assert.equal((await call('get_evidence', { snapshotId, path })).file.state, 'suspected')
   const { reportId } = await call('submit_report', { snapshotId, text: '⚠️ private draft' })
   const { candidateId } = await call('propose_change', { snapshotId, reportId, path, text: 'short' })
-  const facts = await call('get_result', { candidateId })
+  if (process.platform === 'darwin') {
+    const proposal = await call('propose_trial', { candidateId })
+    assert.ok(proposal.requires.includes('trusted-terminal'))
+  }
+  const resultId = session.record(await exampleTrial(candidateId))
+  const facts = await call('get_result', { candidateId, resultId })
+  assert.equal(facts.localTrial.result.attempts.length, 4)
   assert.equal(facts.comparison.startupDelta, -9)
-  await call('submit_verification', { candidateId, text: 'Check all tasks.' })
+  await call('submit_verification', { candidateId, resultId, text: 'Check all tasks.' })
   for (const [name, args] of [
+    ...(process.platform !== 'darwin' ? [['propose_trial', { candidateId }]] : []),
     ['audit_summary', { project: '/elsewhere' }], ['audit_summary', { agent: 'codex' }],
     ['get_evidence', { snapshotId, path: '../private' }], ['approve', {}],
     ['submit_report', { snapshotId, text: 'private draft', verdict: 'saved' }],

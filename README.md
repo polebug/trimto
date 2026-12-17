@@ -119,8 +119,9 @@ Send `{"name":"audit_summary","arguments":{}}` on stdin. The response includes a
 | `get_evidence` | snapshotId, path | One file's metadata and assessment |
 | `submit_report` | snapshotId, text | reportId for the agent's initial report |
 | `propose_change` | snapshotId, reportId, path, text | candidateId and static comparison |
-| `get_result` | candidateId | References and comparison |
-| `submit_verification` | candidateId, text | verificationId for an agent note |
+| `propose_trial` | candidateId | Check input eligibility on macOS without scheduling |
+| `get_result` | candidateId, optional resultId | References, comparison and any selected local result |
+| `submit_verification` | candidateId, text, optional resultId | verificationId for an agent note |
 
 The agent should deliver the report before proposing an edit. Submit only authorized text. Reusing a proposal is idempotent. To export JSON, add `--export <verificationId>` to the session command before changing the project. The `agentDrafts` field contains unverified prose. Only the program supplies `facts`. A changed baseline or mismatched threshold requires a new audit. Sessions never write the proposal to your project.
 
@@ -141,7 +142,7 @@ Configure an MCP stdio client to launch an installed TrimTo binary with absolute
 }
 ```
 
-Try asking your agent to **audit startup instructions, show the report first, preview one replacement, and explain remaining uncertainty**. The six tools correspond to the session operations above. The host grants that client access to one project's audit metadata and the ability to save private proposals and notes. No tool selects a new directory, retrieves source text, edits the project, approves spending or launches a trial. Keep the store and launch configuration outside the project and close the process to end access.
+Try asking your agent to **audit startup instructions, show the report first, preview one replacement, and explain remaining uncertainty**. The tools correspond to the session operations above. The host grants that client access to one project's audit metadata and the ability to save private proposals and notes. No tool selects a new directory, retrieves source text, edits the project, approves spending or launches a trial. Keep the store and launch configuration outside the project and close the process to end access.
 
 TrimTo uses local pipes. Your MCP client can send returned evidence to its model provider. Review its permissions and allow only trusted clients. A client with its own shell or filesystem access can act outside these tools. Agent notes and suggestions are untrusted data.
 
@@ -167,3 +168,11 @@ Read both instruction texts, expected answers, client and model digests and the 
 - The JSON result lists attempts, gaps, gains and losses. Unit cost includes failed attempts, divided by passes. No baseline pass, uncertain loading or missing costs give `incomplete`. A blocked loss, zero candidate passes or higher cost per pass without more passes gives `regressed`. A lower cost per pass within tolerance is `promising`. Other results are `unchanged`. Cache warmth and model variability can skew a single pair. Never infer actual bills or automatically adopt an edit.
 
 A completed final attempt may exceed the reference forecast. The result flags this with `referenceExceeded`. Partial runs that pause before another attempt remain incomplete. The pilot requires the final Ollama stream event counters and a single matching copy of the supplied instructions in the system message. Incompatible responses stop the comparison.
+
+### Link a local result to an agent report
+
+On macOS, `propose_trial` checks whether the candidate instructions are eligible. It cannot start a process or select tasks. The trusted operator separately chooses the tasks and confirms `trial`. Each invocation creates a fresh plan ID. Keep the terminal output private.
+
+1. Use the trial's final `resultId` with `get_result` and the same `candidateId`. Before each launch, the terminal prints a private checkpoint ID on stderr. If interrupted, pass the latest available checkpoint as `resultId` to see earlier attempts marked incomplete. TrimTo never retries a crashed attempt.
+2. The agent sends its verification note with both IDs using `submit_verification`. A missing `resultId` creates a static-only note. The archive keeps task IDs, tolerances, digests, reference rates and program results. It omits task prompts, expected answers and model replies. Sharing a result ID with a configured agent lets it retrieve this metadata for that candidate.
+3. Export the verification with `session --export`. The selected immutable result appears under `localTrial` beside static `facts` and separate `agentDrafts`. Keep the same baseline until export. The export covers the selected run only. The operator should examine other runs and disclose conflicting results before deciding.

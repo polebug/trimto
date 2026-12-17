@@ -1,3 +1,4 @@
+import { exampleReceipt } from './receipt.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -61,17 +62,17 @@ test('trial requires a resolved, changed, current root file and an interactive t
   const { reportId } = session.call('submit_report', { snapshotId, text: 'check tasks' })
   const propose = text => session.call('propose_change', { snapshotId, reportId, text, path }).candidateId
   for (const text of ['before', '', '@other.md']) {
-    assert.throws(() => prepare(root, session, propose(text), pack))
+    assert.throws(() => prepare(session, propose(text), pack))
   }
   const candidate = propose('after')
-  assert.deepEqual(prepare(root, session, candidate, pack).instructions, instructions)
+  assert.deepEqual(prepare(session, candidate, pack).instructions, instructions)
   const cli = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
   const denied = spawnSync(process.execPath, [cli, 'trial', root, '--store', store,
     '--candidate', candidate, '--tasks', pack], { encoding: 'utf8', input: 'yes\n' })
   assert.equal(denied.status, 1)
   assert.match(denied.stderr, /terminal/)
   writeFileSync(join(root, path), 'changed')
-  assert.throws(() => prepare(root, session, candidate, pack))
+  assert.throws(() => prepare(session, candidate, pack))
 })
 
 test('the final local attempt can exceed the illustrative forecast without hiding the completed pair', async () => {
@@ -105,4 +106,40 @@ test('interrupted attempts stay visible and never schedule the other arm', async
   assert.equal(result.attempts.length, 1)
   assert.equal(result.attempts[0].failure, 'interrupted')
   assert.equal(result.verdict, 'incomplete')
+})
+
+test('a result must be produced by the runner for this candidate and cannot be edited by a report', async t => {
+  const area = mkdtempSync(join(tmpdir(), 'trimto-link-'))
+  const root = join(area, 'project')
+  mkdirSync(root)
+  writeFileSync(join(root, 'CLAUDE.md'), 'old')
+  const session = openSession(root, join(area, 'store'))
+  t.after(() => { session.close(); rmSync(area, { recursive: true, force: true }) })
+  const { snapshotId } = session.call('audit_summary', {})
+  const { reportId } = session.call('submit_report', { snapshotId, text: 'audit' })
+  const propose = text => session.call('propose_change', { snapshotId, reportId, text, path: 'CLAUDE.md' }).candidateId
+  const candidateId = propose('new')
+  const saved = []
+  const record = result => session.record(exampleReceipt(candidateId, result))
+  const result = await runPairs(config, instructions,
+    async () => ({ answer: 'RED', tokens: { input: 1, read: 0, output: 2 } }),
+    partial => saved.push(record(partial)))
+  const resultId = record(result)
+  const ref = { candidateId, resultId }
+  assert.throws(() => session.call('record', { candidateId, result }))
+  assert.throws(() => session.call('submit_verification', { ...ref, text: 'draft', localTrial: result }))
+  for (const other of [{ ...ref, candidateId: propose('different') }, { ...ref, resultId: reportId }]) {
+    assert.throws(() => session.call('get_result', other))
+    assert.throws(() => session.call('submit_verification', { ...other, text: 'bad' }))
+  }
+  assert.throws(() => session.call('submit_verification', { ...ref, text: 'bad', verdict: 'promising' }))
+  const { verificationId } = session.call('submit_verification', { ...ref, text: 'Review partial failures' })
+  const report = session.exportReport(verificationId)
+  assert.deepEqual(report.localTrial.result, result)
+  assert.equal(report.localTrial.result.attempts.length, 4)
+  assert.equal(saved.length, 4)
+  const partial = session.call('get_result', { candidateId, resultId: saved[2] }).localTrial.result
+  assert.equal(partial.verdict, 'incomplete')
+  assert.equal(partial.attempts.length, 2)
+  assert.doesNotMatch(JSON.stringify(partial), /Label\?|RED|BLUE/)
 })

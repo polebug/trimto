@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { basename, dirname } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { z } from 'zod'
@@ -20,7 +21,8 @@ type Instructions = { baseline: string, candidate: string }
 // Every launch uses local inference only. The forecast is a scheduling
 // heuristic for the illustrative tariff, never a payment control.
 export async function runPairs({ suite, referenceNanoUsd: price, stopAtNanoUsd }: Config,
-  instructions: Instructions, invoke: Invoke) {
+  instructions: Instructions, invoke: Invoke,
+  checkpoint?: (partial: ReturnType<typeof evaluateTrial> & { referenceExceeded: boolean }) => void) {
   const attempts: Attempt[] = []
   const previous: bigint[] = []
   let settled = 0n
@@ -32,6 +34,7 @@ export async function runPairs({ suite, referenceNanoUsd: price, stopAtNanoUsd }
       stopped = 'forecast-limit'
       break
     }
+    checkpoint?.({ ...evaluateTrial(suite, attempts, 'in-progress'), referenceExceeded: settled > BigInt(stopAtNanoUsd) })
     try {
       const { answer, tokens } = await invoke(instructions[arm], task.prompt)
       const cost = BigInt(tokens.input) * BigInt(price.input) + BigInt(tokens.read) * BigInt(price.read) +
@@ -56,19 +59,8 @@ function readConfig(path: string) {
   return config.parse(JSON.parse(file.text))
 }
 
-export function prepare(root: string, session: ReturnType<typeof openSession>, candidateId: string, tasks: string) {
-  const { proposal, facts } = session.preview(candidateId)
-  const original = readInstruction(projectRoot(root), 'CLAUDE.md')
-  if (proposal.path !== 'CLAUDE.md' || facts.before.files.length !== 1 || facts.before.graphStartupBytes === null ||
-      facts.after.graphStartupBytes === null || !original || 'issue' in original ||
-      original.hash !== facts.before.files[0]?.hash) {
-    throw new CandidateError('Local comparisons require one resolved CLAUDE.md.')
-  }
-  const instructions = { baseline: original.text, candidate: proposal.text.replace(/^\uFEFF/, '') }
-  if (Object.values(instructions).some(value => !value.trim() || Buffer.byteLength(value) > 16384) ||
-      instructions.baseline === instructions.candidate) {
-    throw new CandidateError('Expected distinct nonempty instructions up to 16 KiB each.')
-  }
+export function prepare(session: ReturnType<typeof openSession>, candidateId: string, tasks: string) {
+  const instructions = session.trialInputs(candidateId)
   return { candidateId, client, model, mode: 'explicit-local' as const, instructions, tasks: readConfig(tasks) }
 }
 
@@ -81,7 +73,7 @@ export async function trial(project: string, options: {
   const root = projectRoot(project)
   const session = openSession(root, options.store, options.threshold)
   try {
-    const plan = { ...prepare(root, session, options.candidate, options.tasks), ...await identity() }
+    const plan = { nonce: randomUUID(), ...prepare(session, options.candidate, options.tasks), ...await identity() }
     const planId = digest(JSON.stringify(plan))
     const preview = JSON.stringify(plan, null, 2).replace(/[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu,
       char => char === '\n' ? char : '<U+' + char.codePointAt(0)!.toString(16) + '>')
@@ -95,15 +87,39 @@ export async function trial(project: string, options: {
     } finally {
       terminal.close()
     }
+    const context = {
+      planId, candidateId: plan.candidateId, model, mode: plan.mode, billing: 'unavailable' as const,
+      clientDigest: plan.clientDigest, modelDigest: plan.modelDigest,
+      referenceNanoUsd: plan.tasks.referenceNanoUsd, stopAtNanoUsd: plan.tasks.stopAtNanoUsd,
+      maxPassLoss: plan.tasks.suite.maxPassLoss,
+      policy: plan.tasks.suite.tasks.map(({ id, allowLoss }) => ({ id, allowLoss })),
+    }
     const result = await withLocalClient(invoke => runPairs(plan.tasks, plan.instructions, async (text, prompt) => {
       const check = await identity()
       if (plan.modelDigest !== check.modelDigest || plan.clientDigest !== check.clientDigest) throw new Error('Changed setup')
       return invoke(text, prompt)
+    }, partial => {
+      const checkpoint = session.record({ ...context, result: partial })
+      console.error('Incomplete checkpoint ' + checkpoint)
     }))
-    return { planId, candidateId: plan.candidateId, model, mode: plan.mode,
-      clientDigest: plan.clientDigest, modelDigest: plan.modelDigest, billing: 'unavailable',
-      referenceNanoUsd: plan.tasks.referenceNanoUsd, stopAtNanoUsd: plan.tasks.stopAtNanoUsd, result }
+    const facts = { ...context, result }
+    return { resultId: session.record(facts), ...facts }
   } finally {
     session.close()
   }
+}
+
+export type LocalResult = {
+  candidateId: string
+  planId: string
+  model: string
+  mode: 'explicit-local'
+  billing: 'unavailable'
+  clientDigest: string
+  modelDigest: string
+  referenceNanoUsd: Config['referenceNanoUsd']
+  stopAtNanoUsd: number
+  maxPassLoss: number
+  policy: { id: string, allowLoss: boolean }[]
+  result: Awaited<ReturnType<typeof runPairs>>
 }

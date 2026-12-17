@@ -143,6 +143,7 @@ program.command('trial <project>')
       if (outcome.result.attempts.some(a => a.failure === 'interrupted')) process.exitCode = 130
     } catch (error) {
       if (error instanceof CandidateError) throw error
+      if ((error as { errcode?: number })?.errcode === 13) throw new CandidateError('Cannot save trial. Archive or disk full.')
       throw new CandidateError('Cannot prepare the local comparison. Check the project, candidate, tasks and offline model.')
     }
   })

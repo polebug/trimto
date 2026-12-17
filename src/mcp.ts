@@ -12,7 +12,8 @@ const descriptions: Record<keyof typeof operations, string> = {
   get_evidence: 'Inspect one listed path by snapshotId. No source text is returned.',
   submit_report: 'After delivering the initial audit to the user, record your unverified report text.',
   propose_change: 'Preview a complete replacement for one listed path after submitting your report. Does not edit the project.',
-  get_result: 'Retrieve static comparison facts. No measured cost or quality conclusion.',
+  propose_trial: 'Check a candidate for local testing. The user must separately choose tasks and confirm in a terminal.',
+  get_result: 'Retrieve static facts and optionally an approved local result by resultId.',
   submit_verification: 'Record a separate unverified verification note for a candidate.',
 }
 
@@ -32,10 +33,12 @@ export async function serve(project: string, store: string, threshold?: number) 
   const session = openSession(project, store, threshold)
   const server = new Server({ name: 'trimto', version: '0.1.0-dev.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: Object.entries(operations).map(([name, schema]) => ({
-      name, description: descriptions[name as keyof typeof operations],
-      inputSchema: { ...z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }), type: 'object' as const },
-    })),
+    tools: Object.entries(operations)
+      .filter(([name]) => name !== 'propose_trial' || process.platform === 'darwin')
+      .map(([name, schema]) => ({
+        name, description: descriptions[name as keyof typeof operations],
+        inputSchema: { ...z.toJSONSchema(schema, { target: 'draft-7', io: 'input' }), type: 'object' as const },
+      })),
   }))
   server.setRequestHandler(CallToolRequestSchema, ({ params }) => {
     try {

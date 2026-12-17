@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { audit, recheckText, CandidateError } from './audit.ts'
 import { compact } from './compact.ts'
 import { openArchive } from '../local/archive.ts'
-import { projectRoot } from '../local/project.ts'
+import type { LocalResult } from '../runner/trial.ts'
+import { projectRoot, readInstruction } from '../local/project.ts'
 
 const id = z.string().regex(/^[a-f0-9]{64}$/)
 const note = z.string().max(8192).transform(text => text.replaceAll('\r\n', '\n').trim())
@@ -13,8 +14,9 @@ export const operations = {
   get_evidence: z.strictObject({ snapshotId: id, path: z.string().max(128) }),
   submit_report: z.strictObject({ snapshotId: id, text: note }),
   propose_change: edit,
-  get_result: z.strictObject({ candidateId: id }),
-  submit_verification: z.strictObject({ candidateId: id, text: note }),
+  propose_trial: z.strictObject({ candidateId: id }),
+  get_result: z.strictObject({ candidateId: id, resultId: id.optional() }),
+  submit_verification: z.strictObject({ candidateId: id, resultId: id.optional(), text: note }),
 }
 
 export function openSession(directory: string, store: string, threshold?: number) {
@@ -47,6 +49,35 @@ export function openSession(directory: string, store: string, threshold?: number
     return { proposal, facts: check(proposal) }
   }
 
+  function trialInputs(candidateId: string) {
+    const { proposal, facts } = preview(candidateId)
+    const original = readInstruction(root, 'CLAUDE.md')
+    if (proposal.path !== 'CLAUDE.md' || facts.before.files.length !== 1 || facts.before.graphStartupBytes === null ||
+        facts.after.graphStartupBytes === null || !original || 'issue' in original ||
+        original.hash !== facts.before.files[0]?.hash) {
+      throw new CandidateError('Local comparisons require one resolved CLAUDE.md.')
+    }
+    const instructions = { baseline: original.text, candidate: proposal.text.replace(/^\uFEFF/, '') }
+    if (Object.values(instructions).some(value => !value.trim() || Buffer.byteLength(value) > 16384) ||
+        instructions.baseline === instructions.candidate) {
+      throw new CandidateError('Expected distinct nonempty instructions up to 16 KiB each.')
+    }
+    return instructions
+  }
+
+  // Only the terminal runner has this method. No tool accepts a result payload.
+  function record(localTrial: LocalResult): string {
+    return db.save({ kind: 'local-trial', candidateId: localTrial.candidateId, localTrial })
+  }
+
+  function linked({ candidateId, resultId }: { candidateId: string, resultId?: string }) {
+    if (!resultId) return {}
+    const saved = z.object({
+      kind: z.literal('local-trial'), candidateId: z.literal(candidateId), localTrial: z.unknown(),
+    }).parse(db.read(resultId))
+    return { resultId, localTrial: saved.localTrial }
+  }
+
   function call(name: string, input: unknown) {
     switch (name) {
       case 'audit_summary': {
@@ -71,14 +102,22 @@ export function openSession(directory: string, store: string, threshold?: number
         const facts = check(proposal)
         return { candidateId: db.save(proposal), comparison: compact(facts) }
       }
+      case 'propose_trial': {
+        const { candidateId } = operations.propose_trial.parse(input)
+        if (process.platform !== 'darwin') throw new CandidateError('Local trials require macOS.')
+        trialInputs(candidateId)
+        return { candidateId, mode: 'explicit-local', requires: ['trusted-terminal', 'task-pack', 'offline-model'] }
+      }
       case 'get_result': {
-        const { candidateId } = operations.get_result.parse(input)
+        const { candidateId, resultId } = operations.get_result.parse(input)
         const { proposal, facts } = preview(candidateId)
-        return { candidateId, snapshotId: proposal.snapshotId, reportId: proposal.reportId, comparison: compact(facts) }
+        return { candidateId, snapshotId: proposal.snapshotId, reportId: proposal.reportId, comparison: compact(facts),
+          ...linked({ candidateId, resultId }) }
       }
       case 'submit_verification': {
         const draft = operations.submit_verification.parse(input)
         preview(draft.candidateId)
+        linked(draft)
         return { verificationId: db.save(draft), author: 'agent' }
       }
       default: throw new Error('Unknown operation')
@@ -92,8 +131,8 @@ export function openSession(directory: string, store: string, threshold?: number
       kind: 'trimto.report.v1', verificationId, candidateId: draft.candidateId,
       snapshotId: proposal.snapshotId, reportId: proposal.reportId,
       agentDrafts: { audit: report.text, verification: draft.text },
-      facts: compact(facts),
+      facts: compact(facts), ...linked(draft),
     }
   }
-  return { call, preview, exportReport, close: db.close }
+  return { call, trialInputs, record, exportReport, close: db.close }
 }
