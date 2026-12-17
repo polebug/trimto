@@ -1,30 +1,75 @@
 # TrimTo
 
-TrimTo helps developers investigate token use in AI coding agents. A rule checks a small set of facts and returns the evidence behind its result. Your agent can use that evidence to write an audit, make a scoped change and check the outcome.
+TrimTo helps your coding agent investigate where tokens go. Run an offline audit, let your agent write a report, then compare a proposed change in a separate copy of the project. A reduction in instruction bytes is a lead to investigate. Verifying savings also requires real usage and task results.
 
-This repository contains the **rule development kit**. It runs offline with synthetic data. The examples cover large startup instructions and repeated failures without progress. Live log imports, billing and agent execution are outside the kit.
+This development build supports a **root-level Claude Code instruction check** and an **offline request counter**. All commands run locally. They never start a model, change project files or send telemetry.
 
-## Run the examples
+## Try the demo
 
-Use Node.js 22.18+ with TypeScript stripping enabled. No dependencies or API keys are required.
+Use Node.js 22.18 or newer. The development build was tested on Node.js 22.22.2.
 
 ```sh
-cd rule-kit
+npm ci
+npm run demo
+```
+
+The demo creates two temporary directories, runs the compiled CLI, then removes the directories. One contains a synthetic instruction file with a repeated paragraph. The other keeps one copy.
+
+```text
+Startup instructions  9506 B → 361 B
+Change  -9145 B
+  modified  CLAUDE.md  suspected → clear  -9145 B
+Task quality and cost savings are unverified.
+```
+
+## Inspect a project
+
+Run from the TrimTo checkout. The project argument defaults to the current directory.
+
+```sh
+npm run build
+node dist/src/cli.js audit /path/to/project
+node dist/src/cli.js audit /path/to/project --threshold 8192 --json
+node dist/src/cli.js recheck /path/to/project /path/to/candidate --threshold 8192
+```
+
+Use `npm run --silent dev -- audit /path/to/project` during development. The `--json` option works on all three commands. Findings are data, so a completed scan can return exit code zero with coverage gaps. Check the reported states and gaps.
+
+1. **Audit first.** Inspect file sizes and coverage. Supply a positive `--threshold` in bytes to enable the inclusive per-file rule. The demo uses 8,192 as a teaching value. Without a threshold, measurable files are `unrated`.
+2. **Write the report.** Your agent reviews the source with your permission, explains what seems wasteful, and lists the behavior and tasks to preserve. TrimTo outputs evidence and suggested checks. It does not execute suggestions.
+3. **Change a copy.** Keep the baseline intact. Ask the agent to apply the smallest change to a separate, authorized copy.
+4. **Recheck both directories.** The command reads both roots again under the same assumptions. It reports per-path changes and the combined byte delta, even if the per-file rule state stays the same. Check representative tasks separately before adopting a change.
+
+### Scope and limits
+
+- The selected directory is the launch root. The scanner considers `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md`. With no primary entries it checks `AGENTS.md` and `.claude/AGENTS.md` under the default fallback assumption. The [Claude Code instruction guide](https://code.claude.com/docs/en/memory) explains version and configuration differences.
+- Parent, user, managed and nested instructions, settings, plugins and runtime loading are outside this projection. An existing `.claude/rules` directory, two competing primary files, or an unresolved source prevents an exact total. Any `@` is conservatively treated as a possible import, including email addresses. No import target is opened.
+- Inputs must be plain UTF-8 files at most 1 MiB each. The scanner refuses linked or special entries. Use a stable local copy. The read checks do not provide isolation from a process concurrently changing the filesystem.
+- File size includes the UTF-8 BOM. Selected bytes exclude it and preserve line endings. A normalized digest distinguishes line-ending and BOM edits. No instruction body or absolute project path appears in the evidence. File fingerprints can still identify known content. Keep output private.
+- `clear` means a measured file was below the chosen threshold. `unknown` indicates missing evidence. Removal, fallback or a missing directory is never a verified fix. A content fingerprint helps compare evidence across runs. No persistent baseline is created.
+
+## Check request counts
+
+`usage` consumes **one account's flattened Claude Code API request attributes** on standard input. Each line must contain one JSON object. This is a narrow input contract for exported events, independent of the static audit. An OTLP envelope or a session transcript needs conversion first. See [Claude Code request events](https://code.claude.com/docs/en/monitoring-usage#api-request-event).
+
+```sh
+echo '{"event.name":"api_request","request_id":"example","model":"example","input_tokens":30,"cache_read_tokens":60,"cache_creation_tokens":10,"output_tokens":8,"cost_usd_micros":230}' | node dist/src/cli.js usage --json
+```
+
+The example yields 100 input tokens, including 60 reads and 10 writes, plus 8 output tokens. The optional client estimate is in millionths of a US dollar. It is separate from actual billing.
+
+- The input limit is 8 MiB. Supply a single export from one source and account. The CLI does not discover credentials, collect raw prompts, enable logging or fetch prices.
+- An in-memory SQLite table deduplicates request IDs during the invocation. Identical selected counters count once. Conflicting IDs are excluded entirely. Counters remain partial if records are invalid, lost or interrupted. Missing estimates, invalid rows, conflicts and interrupted responses suppress the combined estimate.
+- Node 22 may write an experimental SQLite warning to stderr. JSON is on stdout.
+
+## Contribute
+
+Follow the [rule author guide](rule-kit/README.md). The CLI and tutorial share a [threshold definition](rule-kit/rules/instruction-bloat/rule.ts) and [evaluator](rule-kit/src/rule.ts). The CLI only imports reviewed modules bundled with TrimTo. Development commands execute TypeScript in your trusted checkout.
+
+```sh
 npm test
-npm run rules
-npm run --silent evidence:demo
+npm --prefix rule-kit run rules
+npm --prefix rule-kit run test:rule -- instruction-bloat
 ```
 
-The demo flags a large instruction file. Compare it with the same file after removing repeated text.
-
-```sh
-npm run --silent evidence:demo -- --stdin < test/fixtures/agent-audit/candidate.txt
-```
-
-The finding changes from `suspected` to `clear`. The demo measures bytes. Actual token use, cost and task quality require separate evidence.
-
-## Write a rule
-
-Follow the [rule author guide](rule-kit/README.md) to scaffold a rule, define its inputs and add positive, negative and missing-data tests. Use synthetic examples that another developer can reproduce without access to your project.
-
-Rule modules run as local TypeScript. Run the developer commands only in a trusted checkout.
+The [budget forecast](src/core/budget.ts) is a tested scheduling heuristic for future paired trials. It cannot authorize spending or enforce a cap. Paid execution, automated task evaluation, persisted snapshots and MCP access are outside this build.

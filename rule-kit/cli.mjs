@@ -44,6 +44,7 @@ async function check(id) {
   const { rule, cases } = await load(id)
   const states = new Set()
   const names = new Set()
+  let missingChecks = 0
   for (const { name, input, expect } of cases) {
     assert.ok(typeof name === 'string' && name.trim() && !names.has(name), 'Give each case a unique name')
     names.add(name)
@@ -57,7 +58,17 @@ async function check(id) {
         // JSON round trip matches the user-visible wire format, including evidence.
         assert.deepEqual(JSON.parse(JSON.stringify(result[key])), expected)
       }
-      if (result.state === rule.onMatch) assert.ok(expect.evidence, 'Assert the evidence on positive cases')
+      if (result.state === rule.onMatch) {
+        assert.ok(expect.evidence, 'Assert the evidence on positive cases')
+        for (const field of rule.requires) {
+          const copy = structuredClone(input)
+          delete copy.facts[field]
+          const incomplete = evaluate(rule, copy)
+          assert.equal(incomplete.state, 'unknown', 'Missing ' + field)
+          assert.deepEqual(incomplete.gaps, [{ field, code: 'missing' }])
+          missingChecks++
+        }
+      }
       if (result.state === 'unknown') assert.ok(expect.gaps, 'Assert the missing fields on unknown cases')
       states.add(result.state)
     } catch (error) {
@@ -65,7 +76,8 @@ async function check(id) {
     }
   }
   for (const state of [rule.onMatch, 'clear', 'unknown']) assert.ok(states.has(state), id + ' needs a case for ' + state)
-  console.log('PASS ' + id + '  ' + cases.length + ' cases')
+  const checks = missingChecks === 1 ? 'missing-field check' : 'missing-field checks'
+  console.log('PASS ' + id + '  ' + cases.length + ' cases + ' + missingChecks + ' ' + checks)
 }
 
 async function main([command, id, arg, source, ...more]) {

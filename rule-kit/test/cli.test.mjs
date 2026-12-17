@@ -24,8 +24,8 @@ test('a clean offline contributor checkout can create, inspect and test both tem
   assert.equal(demo.synthetic, true)
   assert.equal(demo.results[0].result.ruleId, 'example-retry')
   assert.deepEqual(demo.results[0].result.authors, ['YOUR-NAME'])
-  assert.equal(cli('test', 'example-size').status, 0)
-  assert.equal(cli('test', 'example-retry').status, 0)
+  assert.match(cli('test', 'example-size').stdout, /5 cases \+ 2 missing-field checks/)
+  assert.match(cli('test', 'example-retry').stdout, /4 cases \+ 3 missing-field checks/)
 
   const file = join(cwd, 'rules/example-size/cases.json')
   const cases = JSON.parse(await readFile(file, 'utf8'))

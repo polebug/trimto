@@ -100,7 +100,9 @@ npm run demo -- large-output
 npm test
 ```
 
-Expect `PASS large-output  3 cases`. Inspect the author, subject, observed value and advice in the demo. Change 16,384 to 16,385 in the rule and rerun the tests. The first case should fail by name. Restore the cutoff before opening a PR.
+Expect `PASS large-output  3 cases + 1 missing-field check`. For each positive case, the test runner removes each required field in turn and checks that the result identifies the missing field. Keep a hand-written example for gaps specific to your rule.
+
+Inspect the author, subject, observed value and advice in the demo. Change 16,384 to 16,385 in the rule and rerun the tests. The first case should fail by name. Restore the cutoff before opening a PR.
 
 ## When one threshold is insufficient
 

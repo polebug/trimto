@@ -1,0 +1,122 @@
+#!/usr/bin/env node
+import { Command, InvalidArgumentError } from 'commander'
+import { audit, recheck, type Audit } from './app/audit.ts'
+import type { summarizeRequests } from './adapters/claude/usage.ts'
+
+function bytes(n: number | null) {
+  return n === null ? 'unknown' : n + ' B'
+}
+
+function showAudit(report: Audit) {
+  const lines = [
+    'Claude Code · project root · static estimate',
+    'Startup instructions  ' + bytes(report.graphStartupBytes),
+  ]
+  for (const file of report.files) {
+    lines.push('  ' + file.state.padEnd(10) + ' ' + file.path + '  ' + bytes(file.startupBytes) +
+      (file.source === 'fallback' ? '  (fallback)' : '') +
+      (file.issue ? '  ' + file.issue + '  file size ' + bytes(file.fileBytes) : ''))
+  }
+  for (const gap of report.gaps) lines.push('  unknown     ' + gap)
+  if (!report.thresholdBytes) lines.push('Set --threshold <bytes> to flag files for review.')
+  if (report.files.some(file => file.state === 'suspected')) {
+    lines.push('Review repeated instructions. Preserve required checks and test affected workflows.')
+  }
+  lines.push('Actual loading, tokens, cost and task outcomes are unknown.')
+  return lines.join('\n')
+}
+
+function showRecheck(result: ReturnType<typeof recheck>) {
+  const { before, after, changes, startupDelta } = result
+  const lines = [
+    'Claude Code · project root · static comparison',
+    'Startup instructions  ' + bytes(before.graphStartupBytes) + ' → ' + bytes(after.graphStartupBytes),
+    'Change  ' + (startupDelta && startupDelta > 0 ? '+' : '') + bytes(startupDelta),
+  ]
+  for (const side of ['before', 'after'] as const) {
+    for (const gap of result[side].gaps) lines.push('  ' + side + '  ' + gap)
+    for (const file of result[side].files) {
+      if (file.issue) lines.push('  ' + side + '  ' + file.path + '  ' + file.issue)
+    }
+  }
+  for (const change of changes) {
+    lines.push('  ' + change.change + '  ' + change.path + '  ' +
+      (change.before ?? 'absent') + ' → ' + (change.after ?? 'absent') +
+      (change.deltaBytes === null ? '' : '  ' + bytes(change.deltaBytes)))
+  }
+  if (!changes.length && startupDelta !== null) lines.push('No changes in the selected files.')
+  lines.push('Task quality and cost savings are unverified.')
+  return lines.join('\n')
+}
+
+function showUsage(report: ReturnType<typeof summarizeRequests>) {
+  const counts = report.observed
+  return [
+    'Claude Code · supplied request events only',
+    'Observed requests  ' + report.requests + '  repeated rows  ' + report.repeatedRows,
+    'Invalid rows  ' + report.invalidRows + '  conflicting IDs  ' + report.conflicts +
+      '  interrupted requests  ' + report.interrupted,
+    'Input tokens  ' + (counts?.inputTokens ?? 'unknown') +
+      '  cache reads  ' + (counts?.cacheReadTokens ?? 'unknown') +
+      '  cache writes  ' + (counts?.cacheWriteTokens ?? 'unknown'),
+    'Output tokens  ' + (counts?.outputTokens ?? 'unknown'),
+    'Client estimate (USD millionths)  ' + (report.clientEstimateUsdMicros ?? 'unknown'),
+    'Partial and interrupted records may be incomplete. Actual billing is unknown.',
+  ].join('\n')
+}
+
+function threshold(text: string) {
+  if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text))) {
+    throw new InvalidArgumentError('Use a positive integer byte count.')
+  }
+  return Number(text)
+}
+
+async function stdin() {
+  if (process.stdin.isTTY) throw new Error('Expected a stream of request records')
+  const chunks: Buffer[] = []
+  let bytes = 0
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length
+    if (bytes > 8 * 1024 * 1024) throw new RangeError('The input limit is 8 MiB')
+    chunks.push(chunk)
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+}
+
+const program = new Command().name('trimto').description('Inspect local coding-agent evidence offline')
+function command(name: string, description: string) {
+  return program.command(name).description(description).option('--json', 'emit structured evidence')
+}
+const limit = ['--threshold <bytes>', 'flag files at or above this many startup bytes', threshold] as const
+
+command('audit [project]', 'Inspect Claude Code instructions at one launch root')
+  .option(...limit)
+  .action((project = '.', opts) => {
+    const report = audit(project, opts.threshold)
+    console.log(opts.json ? JSON.stringify(report) : showAudit(report))
+  })
+
+command('recheck <baseline> <candidate>', 'Compare two directories using the same settings')
+  .option(...limit)
+  .action((baseline, candidate, opts) => {
+    const result = recheck(baseline, candidate, opts.threshold)
+    console.log(opts.json ? JSON.stringify(result) : showRecheck(result))
+  })
+
+command('usage', 'Read flattened Claude Code api_request JSONL on stdin (8 MiB max)')
+  .action(async opts => {
+    const { summarizeRequests } = await import('./adapters/claude/usage.ts')
+    const result = summarizeRequests(await stdin())
+    console.log(opts.json ? JSON.stringify(result) : showUsage(result))
+  })
+
+try {
+  await program.parseAsync()
+} catch (error) {
+  const usage = process.argv[2] === 'usage'
+  console.error('trimto: ' + (error instanceof RangeError ? error.message : usage
+    ? 'Could not read request records. Supply UTF-8 JSONL on stdin.'
+    : 'Cannot inspect the selected directory. Check the path and access permissions.'))
+  process.exitCode = 1
+}
