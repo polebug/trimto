@@ -1,4 +1,4 @@
-// A scheduling hint, never permission to spend. Inputs are integer microdollars
+// A scheduling hint, never permission to spend. Inputs use one shared integer unit
 // for comparable complete task runs, including failures and child work.
 export function forecast(input: {
   limit: bigint
