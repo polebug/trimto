@@ -129,6 +129,24 @@ inspection('recheck <baseline> <candidate>', 'Compare directories or use - for a
     print(result, opts)
   })
 
+program.command('trial <project>')
+  .description('Compare explicit instructions on a trusted local model from a macOS terminal')
+  .requiredOption('--store <directory>', 'private session store')
+  .requiredOption('--candidate <id>', 'previewed candidate ID')
+  .requiredOption('--tasks <file>', 'local JSON task pack with illustrative rates')
+  .option('--threshold <bytes>', 'same threshold as the session', threshold)
+  .action(async (project, options) => {
+    const { trial } = await import('./runner/trial.ts')
+    try {
+      const outcome = await trial(project, options)
+      console.log(JSON.stringify(outcome))
+      if (outcome.result.attempts.some(a => a.failure === 'interrupted')) process.exitCode = 130
+    } catch (error) {
+      if (error instanceof CandidateError) throw error
+      throw new CandidateError('Cannot prepare the local comparison. Check the project, candidate, tasks and offline model.')
+    }
+  })
+
 program.command('mcp <project>')
   .description('Serve local audit and proposal tools over MCP stdio')
   .requiredOption('--store <directory>', 'private directory outside the project')

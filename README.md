@@ -146,3 +146,24 @@ Try asking your agent to **audit startup instructions, show the report first, pr
 TrimTo uses local pipes. Your MCP client can send returned evidence to its model provider. Review its permissions and allow only trusted clients. A client with its own shell or filesystem access can act outside these tools. Agent notes and suggestions are untrusted data.
 
 The MCP transport accepts up to 8 MiB of buffered UTF-8 and closes on invalid encoding or overflow. Report notes accept ordinary text and basic emoji. Invisible formatting characters, including joiners in some compound emoji, are rejected.
+
+## Pilot two local instruction variants
+
+The experimental `trial` command compares **explicitly supplied instructions** in Claude Code on macOS with a local Ollama model. No paid provider is supported. It tests exact text answers with tools disabled. It cannot verify automatic project discovery, edits to code or the behavior of a hosted model.
+
+Use a trusted Mac and test data you are willing to show in the terminal. The tested setup used Claude Code 2.1.336 at `/opt/homebrew/bin/claude`, Ollama 0.34.1 and an already installed `qwen3:4b-instruct-2507-q4_K_M`. From this checkout start the [local-only server example](examples/local-ollama.sh) with `sh examples/local-ollama.sh`. Stop if port 42482 is occupied. Keep this server in the foreground. You must control the loopback service, binaries, local model and terminal. The macOS sandbox profile restricts client networking to the per-attempt loopback listener. This setup cannot protect against other processes with the same account, a malicious service or a modified host.
+
+Use a session candidate that changes only a single resolved root `CLAUDE.md`. Both versions must be nonempty and at most 16 KiB. Keep the same threshold as the session. Start with the [task pack example](examples/local-tasks.json) and replace its two questions and expected answers with your own. Compare using a separate trusted interactive terminal.
+
+```sh
+trimto trial /path/to/project --store /private/path/trimto-state --threshold 8192 \
+  --candidate "$candidateId" --tasks tasks.json
+```
+
+Read both instruction texts, expected answers, client and model digests and the reference rates before typing the displayed confirmation. Other input cancels. Only the instructions and task prompt go into a clean test directory and model call. Each attempt sends one tool-free request and checks the instruction suffix, prompt, client counters and final local usage event. A failed check stops the run. The command can query the local model inventory before confirmation. It never accepts a paid endpoint, shell task or agent-supplied pass result.
+
+- The pack allows 1–12 unique task IDs. Each task runs once per variant, alternating the starting variant. Whitespace at each end of the answer is ignored. Loss of any previously passing task blocks improvement unless you explicitly set its `allowLoss` and set the overall `maxPassLoss` before the run.
+- The example rates are **illustrative** billionths of USD per token. `input` excludes cache reads, `read` counts them separately. `stopAtNanoUsd` pauses scheduling when the previous highest cost times the remaining attempts in the pair would exceed the remaining reference budget. The first attempt has no observed bound. This forecast can overshoot.
+- The JSON result lists attempts, gaps, gains and losses. Unit cost includes failed attempts, divided by passes. No baseline pass, uncertain loading or missing costs give `incomplete`. A blocked loss, zero candidate passes or higher cost per pass without more passes gives `regressed`. A lower cost per pass within tolerance is `promising`. Other results are `unchanged`. Cache warmth and model variability can skew a single pair. Never infer actual bills or automatically adopt an edit.
+
+A completed final attempt may exceed the reference forecast. The result flags this with `referenceExceeded`. Partial runs that pause before another attempt remain incomplete. The pilot requires the final Ollama stream event counters and a single matching copy of the supplied instructions in the system message. Incompatible responses stop the comparison.

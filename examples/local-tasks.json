@@ -1,0 +1,10 @@
+{
+  "suite": {
+    "tasks": [
+      { "id": "label", "prompt": "What is the project label? Output only the label.", "expected": "RED" },
+      { "id": "release", "prompt": "What is the mandatory release check? Output only the check name.", "expected": "lint" }
+    ]
+  },
+  "referenceNanoUsd": { "input": 1000, "read": 100, "output": 5000 },
+  "stopAtNanoUsd": 50000000
+}
