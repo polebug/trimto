@@ -296,3 +296,71 @@ test('stdin never opens a proposed path or accepts an unmeasured file', t => {
     assert.doesNotMatch(result.stderr, /private|secret\.md/)
   }
 })
+
+test('compact audit keeps rule identity and a fingerprint usable for stdin recheck', t => {
+  const root = project(t, { 'CLAUDE.md': 'private text', 'CLAUDE.local.md': 'stay' })
+  const args = ['--threshold', '8']
+  const full = run(root, 'audit', ...args, '--json')
+  const summary = run(root, 'audit', ...args, '--compact')
+  const report = JSON.parse(full.stdout)
+  const brief = JSON.parse(summary.stdout)
+  assert.equal(brief.kind, 'trimto.audit.compact.v1')
+  assert.equal(brief.fingerprint, report.fingerprint)
+  assert.equal(brief.thresholdBytes, 8)
+  const { ruleId, revision } = report.files[0].assessment
+  assert.deepEqual(brief.rule, { id: ruleId, revision })
+  assert.deepEqual(brief.unavailable, report.unavailable)
+  assert.deepEqual(brief.files.map(f => f.state), ['suspected', 'clear'])
+  assert.doesNotMatch(summary.stdout, /private text|hash|normalizedHash|assessment|followUp/)
+  assert.ok(Buffer.byteLength(summary.stdout) < Buffer.byteLength(full.stdout))
+
+  const input = { fingerprint: brief.fingerprint, path: brief.files[0].path, text: 'short' }
+  const recheck = pipeCandidate(root, input, ...args, '--json')
+  const output = pipeCandidate(root, input, ...args, '--json', '--compact')
+  const diff = JSON.parse(output.stdout)
+  assert.equal(diff.kind, 'trimto.recheck.compact.v1')
+  assert.deepEqual(diff.changes, JSON.parse(recheck.stdout).changes)
+  assert.deepEqual(diff.rule, brief.rule)
+  assert.equal(diff.before.fingerprint, brief.fingerprint)
+  assert.equal(diff.after.fingerprint, JSON.parse(recheck.stdout).after.fingerprint)
+  assert.equal(diff.startupDelta, -7)
+  assert.ok(Buffer.byteLength(output.stdout) < Buffer.byteLength(recheck.stdout))
+})
+
+test('a compact preview cannot report savings when an import makes coverage uncertain', t => {
+  const root = project(t, { 'CLAUDE.md': '测试\r\n' })
+  const args = ['--threshold', '8', '--compact']
+  const { fingerprint } = JSON.parse(run(root, 'audit', ...args).stdout)
+  const input = { fingerprint, path: 'CLAUDE.md', text: '@private.md' }
+  const preview = pipeCandidate(root, input, ...args)
+  const diff = JSON.parse(preview.stdout)
+  assert.equal(diff.before.graphStartupBytes, 8)
+  assert.equal(diff.after.graphStartupBytes, null)
+  assert.equal(diff.after.files[0].issue, 'possible-import')
+  assert.equal(diff.startupDelta, null)
+  assert.deepEqual(diff.changes, [{
+    path: 'CLAUDE.md', change: 'modified', before: 'suspected', after: 'unknown', deltaBytes: null,
+  }])
+  const stale = pipeCandidate(root, { ...input, fingerprint: diff.after.fingerprint }, ...args)
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /stale/i)
+})
+
+test('compact recheck retains missing evidence, links and fallback without a threshold', t => {
+  const a = project(t, { 'CLAUDE.md': '@private.md', '.claude/rules/test.md': 'hidden' })
+  const b = project(t, { 'AGENTS.md': 'new' })
+  symlinkSync(join(a, 'CLAUDE.md'), join(a, 'CLAUDE.local.md'))
+  const output = run(a, 'recheck', a, b, '--compact')
+  const diff = JSON.parse(output.stdout)
+  assert.equal(diff.rule, null)
+  assert.equal(diff.thresholdBytes, null)
+  assert.equal(diff.startupDelta, null)
+  assert.deepEqual(diff.before.gaps, ['unresolved-rules-directory'])
+  assert.deepEqual(diff.before.files.map(f => [f.state, f.issue, f.readable]), [
+    ['unknown', 'possible-import', true], ['unknown', 'unsafe-source', false],
+  ])
+  assert.equal(diff.after.files[0].source, 'fallback')
+  assert.equal(diff.after.files[0].state, 'unrated')
+  assert.deepEqual(diff.changes.map(c => c.change), ['removed', 'removed', 'added'])
+  assert.doesNotMatch(output.stdout, /private\.md|hidden/)
+})

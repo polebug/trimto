@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander'
 import { audit, CandidateError, recheck, recheckText, type Audit } from './app/audit.ts'
+import { compact } from './app/compact.ts'
 import type { summarizeRequests } from './adapters/claude/usage.ts'
 
 function bytes(n: number | null) {
@@ -97,22 +98,29 @@ const program = new Command().name('trimto').description('Inspect local coding-a
 function command(name: string, description: string) {
   return program.command(name).description(description).option('--json', 'emit structured evidence')
 }
-const limit = ['--threshold <bytes>', 'flag files at or above this many startup bytes', threshold] as const
+function inspection(name: string, description: string) {
+  return command(name, description)
+    .option('--threshold <bytes>', 'flag files at or above this many startup bytes', threshold)
+    .option('--compact', 'emit compact JSON with file states and coverage (overrides --json)')
+}
 
-command('audit [project]', 'Inspect Claude Code instructions at one launch root')
-  .option(...limit)
+function print(report: Audit | ReturnType<typeof recheck>, options: { compact?: boolean, json?: boolean }) {
+  if (options.compact) console.log(JSON.stringify(compact(report)))
+  else if (options.json) console.log(JSON.stringify(report))
+  else console.log('before' in report ? showRecheck(report) : showAudit(report))
+}
+
+inspection('audit [project]', 'Inspect Claude Code instructions at one launch root')
   .action((project = '.', opts) => {
-    const report = audit(project, opts.threshold)
-    console.log(opts.json ? JSON.stringify(report) : showAudit(report))
+    print(audit(project, opts.threshold), opts)
   })
 
-command('recheck <baseline> <candidate>', 'Compare directories or use - for a JSON replacement on stdin')
-  .option(...limit)
+inspection('recheck <baseline> <candidate>', 'Compare directories or use - for a JSON replacement on stdin')
   .action(async (baseline, candidate, opts) => {
     const result = candidate === '-'
       ? recheckText(baseline, await readCandidate(), opts.threshold)
       : recheck(baseline, candidate, opts.threshold)
-    console.log(opts.json ? JSON.stringify(result) : showRecheck(result))
+    print(result, opts)
   })
 
 command('usage', 'Read flattened Claude Code api_request JSONL on stdin (8 MiB max)')

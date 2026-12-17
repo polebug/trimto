@@ -1,6 +1,8 @@
 import { definition } from '../../rule-kit/rules/instruction-bloat/rule.ts'
 import { evaluate, threshold } from '../../rule-kit/src/rule.ts'
 
+export const instructionRuleRef = { id: definition.id, revision: definition.revision } as const
+
 export function instructionRule(atLeast: number) {
   return threshold({
     ...definition, atLeast,

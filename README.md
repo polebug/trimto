@@ -29,11 +29,14 @@ Run from the TrimTo checkout. The project argument defaults to the current direc
 ```sh
 npm run build
 node dist/src/cli.js audit /path/to/project
+node dist/src/cli.js audit /path/to/project --threshold 8192 --compact
 node dist/src/cli.js audit /path/to/project --threshold 8192 --json
 node dist/src/cli.js recheck /path/to/project /path/to/candidate --threshold 8192
 ```
 
 Use `npm run --silent dev -- audit /path/to/project` during development. The `--json` option works on all three commands. Findings are data, so a completed scan can return exit code zero with coverage gaps. Check the reported states and gaps.
+
+For a short agent response, use `--compact` on `audit` or `recheck`. It emits JSON even without `--json` and takes precedence when both flags are present. The compact formats keep the original audit fingerprints, byte counts, file states, issues and coverage gaps. They list the active rule and threshold once. A recheck also includes every change and the combined delta. Use `--json` alone for per-file hashes, explanations and guidance.
 
 1. **Audit first.** Inspect file sizes and coverage. Supply a positive `--threshold` in bytes to enable the inclusive per-file rule. The demo uses 8,192 as a teaching value. Without a threshold, measurable files are `unrated`.
 2. **Write the report.** Your agent reviews the source with your permission, explains what seems wasteful, and lists the behavior and tasks to preserve. TrimTo outputs evidence and suggested checks. It does not execute suggestions.
@@ -42,20 +45,21 @@ Use `npm run --silent dev -- audit /path/to/project` during development. The `--
 
 ### Preview a single edit
 
-Use `-` to compare a replacement in memory. Pass the fingerprint from `audit --json`, the exact path of a readable file listed there and its complete proposed text. The agent can pipe this JSON directly to TrimTo.
+Use `-` to compare a replacement in memory. Pass the fingerprint from `audit --compact` or `audit --json`, the exact path of a readable file listed there and its complete proposed text. A file marked `readable` can still have unknown startup bytes. The agent can pipe this JSON directly to TrimTo.
 
 ```json
 {"fingerprint":"<audit fingerprint>","path":"CLAUDE.md","text":"Run the required tests.\n"}
 ```
 
 ```sh
-node dist/src/cli.js recheck /path/to/project - --threshold 8192 --json < proposal.json
+node dist/src/cli.js recheck /path/to/project - --threshold 8192 --compact < proposal.json
 ```
 
 Use the same threshold as the audit, or omit it on both commands. TrimTo scans the baseline again and rejects stale evidence. The fingerprint covers the selected instructions, reported gaps and threshold. It cannot identify a project, detect changes outside that scope or authorize edits. Keep proposals private.
 
 - An empty string leaves an empty file. Use a separate directory to test deletion. Pass `./-` for a directory named `-`.
 - Supply up to 8 MiB of UTF-8 JSON. Stdin rejects replacement text over 1 MiB or containing NUL. Directory comparisons mark such files as unresolved.
+- To preview another edit against the same baseline, reuse `before.fingerprint`. The `after.fingerprint` identifies the proposed version. After editing the project, run `audit` again.
 
 ### Scope and limits
 
@@ -64,7 +68,7 @@ Use the same threshold as the audit, or omit it on both commands. TrimTo scans t
 - Simple email addresses, single-line code spans in plain top-level paragraphs and the bodies of simple closed Markdown fences count as literal text. Ambiguous `@` signs leave startup size unknown. This includes nested blocks, table-like paragraphs, mixed fences and files over 64 KiB. No import target is opened. Compare fingerprints only within the same TrimTo version.
 - Inputs must be plain UTF-8 files at most 1 MiB each. The scanner refuses linked or special entries. Use a stable local copy. The read checks do not provide isolation from a process concurrently changing the filesystem.
 - File size includes the UTF-8 BOM. Selected bytes exclude it and preserve line endings. A normalized digest distinguishes line-ending and BOM edits. No instruction body or absolute project path appears in the evidence. File fingerprints can still identify known content. Keep output private.
-- `clear` means a measured file was below the chosen threshold. `unknown` indicates missing evidence. Removal, fallback or a missing directory is never a verified fix. A content fingerprint helps compare evidence across runs. No persistent baseline is created.
+- `suspected` flags a file for review. Size alone cannot establish waste. `clear` means a measured file was below the chosen threshold. `unknown` indicates missing evidence. Removal, fallback or a missing directory is never a verified fix. A content fingerprint helps compare evidence across runs. No persistent baseline is created.
 
 ## Check request counts
 
