@@ -18,6 +18,18 @@ export function projectRoot(path: string) {
   return root
 }
 
+// A replacement must pass the same byte limit and UTF-8 checks as a disk file.
+export function decodeInstruction(path: string, data: Buffer): Source {
+  if (data.length > maxBytes) return { path, issue: 'too-large' }
+  if (data.includes(0)) return { path, issue: 'invalid-text' }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
+    return { path, text, bytes: data.length, hash: digest(data) }
+  } catch {
+    return { path, issue: 'invalid-text' }
+  }
+}
+
 // Only the adapter supplies relative names. Refuse special files before opening
 // them and compare the opened file to the inspected one before reading bytes.
 export function readInstruction(root: string, path: string): Source | undefined {
@@ -57,13 +69,7 @@ export function readInstruction(root: string, path: string): Source | undefined 
       }
       const after = fstatSync(fd)
       if (after.ctimeMs !== opened.ctimeMs || after.size !== data.length) return { path, issue: 'changed' }
-      if (data.includes(0)) return { path, issue: 'invalid-text' }
-      try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(data)
-        return { path, text, bytes: data.length, hash: digest(data) }
-      } catch {
-        return { path, issue: 'invalid-text' }
-      }
+      return decodeInstruction(path, data)
     } finally {
       closeSync(fd)
     }

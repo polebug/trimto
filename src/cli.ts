@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command, InvalidArgumentError } from 'commander'
-import { audit, recheck, type Audit } from './app/audit.ts'
+import { audit, CandidateError, recheck, recheckText, type Audit } from './app/audit.ts'
 import type { summarizeRequests } from './adapters/claude/usage.ts'
 
 function bytes(n: number | null) {
@@ -73,7 +73,7 @@ function threshold(text: string) {
 }
 
 async function stdin() {
-  if (process.stdin.isTTY) throw new Error('Expected a stream of request records')
+  if (process.stdin.isTTY) throw new Error('Expected piped input')
   const chunks: Buffer[] = []
   let bytes = 0
   for await (const chunk of process.stdin) {
@@ -82,6 +82,15 @@ async function stdin() {
     chunks.push(chunk)
   }
   return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+}
+
+async function readCandidate() {
+  try {
+    return JSON.parse(await stdin())
+  } catch (error) {
+    if (error instanceof RangeError) throw error
+    throw new CandidateError('Supply a UTF-8 JSON replacement on stdin.')
+  }
 }
 
 const program = new Command().name('trimto').description('Inspect local coding-agent evidence offline')
@@ -97,10 +106,12 @@ command('audit [project]', 'Inspect Claude Code instructions at one launch root'
     console.log(opts.json ? JSON.stringify(report) : showAudit(report))
   })
 
-command('recheck <baseline> <candidate>', 'Compare two directories using the same settings')
+command('recheck <baseline> <candidate>', 'Compare directories or use - for a JSON replacement on stdin')
   .option(...limit)
-  .action((baseline, candidate, opts) => {
-    const result = recheck(baseline, candidate, opts.threshold)
+  .action(async (baseline, candidate, opts) => {
+    const result = candidate === '-'
+      ? recheckText(baseline, await readCandidate(), opts.threshold)
+      : recheck(baseline, candidate, opts.threshold)
     console.log(opts.json ? JSON.stringify(result) : showRecheck(result))
   })
 
@@ -115,7 +126,7 @@ try {
   await program.parseAsync()
 } catch (error) {
   const usage = process.argv[2] === 'usage'
-  console.error('trimto: ' + (error instanceof RangeError ? error.message : usage
+  console.error('trimto: ' + (error instanceof CandidateError || error instanceof RangeError ? error.message : usage
     ? 'Could not read request records. Supply UTF-8 JSONL on stdin.'
     : 'Cannot inspect the selected directory. Check the path and access permissions.'))
   process.exitCode = 1

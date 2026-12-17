@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { possibleImport } from './imports.ts'
-import { digest, projectRoot, readInstruction, type Source } from '../../local/project.ts'
+import { decodeInstruction, digest, projectRoot, readInstruction, type Source } from '../../local/project.ts'
 
 export type Instruction = {
   path: string
@@ -24,6 +24,13 @@ function describe(file: Source, source: Instruction['source'], ambiguous: boolea
     hash: file.hash, normalizedHash: digest(file.text.replace(/\r\n?/g, '\n')),
     ...(issue && { issue }),
   }
+}
+
+// Reuse discovery's choice of entry, but recompute all content-dependent fields.
+export function replaceText(entry: Instruction, text: string) {
+  const file = decodeInstruction(entry.path, Buffer.from(text))
+  if ('issue' in file) return
+  return describe(file, entry.source, entry.issue === 'ambiguous-entry')
 }
 
 // A bounded projection of the default project instructions at one launch root.

@@ -1,6 +1,6 @@
 # TrimTo
 
-TrimTo helps your coding agent investigate where tokens go. Run an offline audit, let your agent write a report, then compare a proposed change in a separate copy of the project. A reduction in instruction bytes is a lead to investigate. Verifying savings also requires real usage and task results.
+TrimTo helps your coding agent investigate where tokens go. Run an offline audit, let your agent write a report, then check a proposed change. A reduction in instruction bytes is a lead to investigate. Verifying savings also requires real usage and task results.
 
 This development build supports a **root-level Claude Code instruction check** and an **offline request counter**. All commands run locally. They never start a model, change project files or send telemetry.
 
@@ -37,8 +37,25 @@ Use `npm run --silent dev -- audit /path/to/project` during development. The `--
 
 1. **Audit first.** Inspect file sizes and coverage. Supply a positive `--threshold` in bytes to enable the inclusive per-file rule. The demo uses 8,192 as a teaching value. Without a threshold, measurable files are `unrated`.
 2. **Write the report.** Your agent reviews the source with your permission, explains what seems wasteful, and lists the behavior and tasks to preserve. TrimTo outputs evidence and suggested checks. It does not execute suggestions.
-3. **Change a copy.** Keep the baseline intact. Ask the agent to apply the smallest change to a separate, authorized copy.
-4. **Recheck both directories.** The command reads both roots again under the same assumptions. It reports per-path changes and the combined byte delta, even if the per-file rule state stays the same. Check representative tasks separately before adopting a change.
+3. **Propose a change.** Keep the baseline intact. Send one replacement over stdin or ask the agent to edit a separate, authorized copy for multi-file changes, additions or deletions.
+4. **Recheck.** Both modes report per-path changes and the combined byte delta, even if the per-file rule state stays the same. Check representative tasks separately before adopting a change.
+
+### Preview a single edit
+
+Use `-` to compare a replacement in memory. Pass the fingerprint from `audit --json`, the exact path of a readable file listed there and its complete proposed text. The agent can pipe this JSON directly to TrimTo.
+
+```json
+{"fingerprint":"<audit fingerprint>","path":"CLAUDE.md","text":"Run the required tests.\n"}
+```
+
+```sh
+node dist/src/cli.js recheck /path/to/project - --threshold 8192 --json < proposal.json
+```
+
+Use the same threshold as the audit, or omit it on both commands. TrimTo scans the baseline again and rejects stale evidence. The fingerprint covers the selected instructions, reported gaps and threshold. It cannot identify a project, detect changes outside that scope or authorize edits. Keep proposals private.
+
+- An empty string leaves an empty file. Use a separate directory to test deletion. Pass `./-` for a directory named `-`.
+- Supply up to 8 MiB of UTF-8 JSON. Stdin rejects replacement text over 1 MiB or containing NUL. Directory comparisons mark such files as unresolved.
 
 ### Scope and limits
 

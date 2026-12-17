@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { audit, recheck } from '../dist/src/app/audit.js'
+import { audit, recheck, recheckText } from '../dist/src/app/audit.js'
 
 function project(t, files = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'trimto-test-'))
@@ -18,8 +18,9 @@ function project(t, files = {}) {
   return directory
 }
 
+const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
+
 function run(cwd, ...args) {
-  const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
   return spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' })
 }
 
@@ -203,4 +204,95 @@ test('CLI refuses invalid thresholds and missing projects', t => {
   const error = run(root, 'audit', 'no-such-project')
   assert.notEqual(error.status, 0)
   assert.ok(!error.stderr.includes(root))
+})
+
+function pipeCandidate(root, input, ...args) {
+  return spawnSync(process.execPath, [script, 'recheck', root, '-', ...args], {
+    encoding: 'utf8', input: typeof input === 'string' || Buffer.isBuffer(input) ? input : JSON.stringify(input),
+  })
+}
+
+test('stdin replacement produces the same evidence as an edited copy, without writing to disk', t => {
+  const files = { 'CLAUDE.md': 'many repeated words', 'CLAUDE.local.md': 'stay' }
+  const root = project(t, files)
+  const baseline = audit(root, 10)
+  const path = 'CLAUDE.md'
+  const text = '\uFEFF短🚀\r\n'
+  const copy = project(t, { ...files, [path]: text })
+  const args = ['--threshold', '10', '--json']
+  const result = pipeCandidate(root, { fingerprint: baseline.fingerprint, path, text }, ...args)
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, run(root, 'recheck', root, copy, ...args).stdout)
+  assert.deepEqual(audit(root, 10), baseline)
+  assert.deepEqual(readdirSync(root).sort(), Object.keys(files).sort())
+})
+
+test('a changed sibling or a different threshold invalidates the proposed edit', t => {
+  const root = project(t, { 'CLAUDE.md': 'one', 'CLAUDE.local.md': 'two' })
+  const input = { path: 'CLAUDE.md', text: 'secret candidate', fingerprint: audit(root, 4).fingerprint }
+  assert.notEqual(pipeCandidate(root, input, '--threshold', '5').status, 0)
+  writeFileSync(join(root, 'CLAUDE.local.md'), 'three')
+  const result = pipeCandidate(root, input, '--threshold', '4')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /stale/i)
+  assert.doesNotMatch(result.stderr, /secret candidate/)
+})
+
+test('in-memory replacements preserve fallback selection, uncertainty and coverage gaps', t => {
+  for (const [files, path, text] of [
+    [{ 'AGENTS.md': 'old' }, 'AGENTS.md', '@private.md'],
+    [{ 'CLAUDE.md': '@private.md' }, 'CLAUDE.md', ''],
+    [{ 'CLAUDE.md': 'one', '.claude/CLAUDE.md': 'two' }, '.claude/CLAUDE.md', 'three'],
+    [{ 'CLAUDE.md': 'old', '.claude/rules/test.md': 'hidden' }, 'CLAUDE.md', 'new'],
+  ]) {
+    const root = project(t, files)
+    const copy = project(t, { ...files, [path]: text })
+    const result = recheckText(root, { fingerprint: audit(root).fingerprint, path, text })
+    assert.deepEqual(result, recheck(root, copy))
+    assert.equal(result.startupDelta, null)
+    assert.doesNotMatch(JSON.stringify(result), /private\.md|hidden/)
+  }
+})
+
+test('malformed JSON, invalid UTF-8 and linked entries fail without echoing input', t => {
+  const root = project(t, { 'target': 'private' })
+  symlinkSync(join(root, 'target'), join(root, 'CLAUDE.md'))
+  const linked = pipeCandidate(root, { fingerprint: audit(root).fingerprint, path: 'CLAUDE.md', text: 'new' })
+  assert.notEqual(linked.status, 0)
+  assert.match(linked.stderr, /readable file/)
+  for (const input of ['{"private":', Buffer.from([0xff])]) {
+    const result = pipeCandidate(root, input)
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, /UTF-8 JSON/)
+    assert.doesNotMatch(result.stderr, /private/)
+  }
+})
+
+test('stdin limits are inclusive and count UTF-8 bytes', t => {
+  const root = project(t, { 'CLAUDE.md': 'old' })
+  const mib = 1024 * 1024
+  const text = '🚀'.repeat(mib / 4)
+  const entry = { fingerprint: audit(root).fingerprint, path: 'CLAUDE.md', text }
+  const json = JSON.stringify(entry)
+  const input = json + ' '.repeat(8 * mib - Buffer.byteLength(json))
+  const exact = pipeCandidate(root, input, '--json')
+  assert.equal(exact.status, 0, exact.stderr)
+  assert.equal(JSON.parse(exact.stdout).after.graphStartupBytes, mib)
+  assert.match(pipeCandidate(root, input + ' ').stderr, /8 MiB/)
+  assert.match(pipeCandidate(root, { ...entry, text: text + 'x' }).stderr, /1 MiB/)
+})
+
+test('stdin never opens a proposed path or accepts an unmeasured file', t => {
+  const root = project(t, { 'CLAUDE.md': 'hi', 'AGENTS.md': 'ignored', 'secret.md': 'private' })
+  const fingerprint = audit(root).fingerprint
+  for (const props of [
+    { path: 'AGENTS.md' }, { path: '../secret.md' }, { path: 'secret.md' },
+    { text: 'raw\0bytes' }, { text: '\ud800' },
+    { text: null }, { unexpected: true }, { fingerprint: undefined },
+  ]) {
+    const result = pipeCandidate(root, { fingerprint, path: 'CLAUDE.md', text: 'private', ...props }, '--json')
+    assert.notEqual(result.status, 0)
+    assert.equal(result.stdout, '')
+    assert.doesNotMatch(result.stderr, /private|secret\.md/)
+  }
 })
