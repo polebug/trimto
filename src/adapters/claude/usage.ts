@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
+import { requestsFromOtlp } from './otlp.ts'
 import { digest } from '../../local/project.ts'
 import { priceVersion, standard, tokenPrice, type Prices } from '../../core/prices.ts'
 
@@ -27,7 +28,24 @@ function sum(...values: number[]) {
   return n
 }
 
-export function summarizeRequests(jsonl: string, prices: Prices = standard) {
+const selected = new Set(Object.keys(request.shape))
+
+function* records(jsonl: string, otlp: boolean) {
+  for (const line of jsonl.split('\n')) {
+    if (!line.trim()) continue
+    let row: unknown
+    try {
+      row = JSON.parse(line)
+    } catch {
+      yield null
+      continue
+    }
+    if (otlp) yield* requestsFromOtlp(row, selected)
+    else yield row
+  }
+}
+
+export function summarizeRequests(jsonl: string, prices: Prices = standard, otlp = false) {
   const byModel = new Map(Object.entries(prices).map(([name, price]) => [digest(name), price]))
   const db = new DatabaseSync(':memory:')
   try {
@@ -37,15 +55,7 @@ export function summarizeRequests(jsonl: string, prices: Prices = standard) {
     const conflict = db.prepare('UPDATE requests SET counters = NULL WHERE id = ? AND counters <> ?')
     let repeatedRows = 0
     let invalidRows = 0
-    for (const row of jsonl.split('\n')) {
-      if (!row.trim()) continue
-      let item: unknown
-      try {
-        item = JSON.parse(row)
-      } catch {
-        invalidRows++
-        continue
-      }
+    for (const item of records(jsonl, otlp)) {
       const parsed = request.safeParse(item)
       if (!parsed.success) {
         invalidRows++
@@ -94,7 +104,7 @@ export function summarizeRequests(jsonl: string, prices: Prices = standard) {
     if (!requests) gaps.add('no-requests')
     if (invalidRows || conflicts || interrupted) gaps.add('incomplete-records')
     return {
-      kind: 'trimto.usage.v1', source: 'claude-code.api_request',
+      kind: 'trimto.usage.v1', source: 'claude-code.api_request', format: otlp ? 'otlp-jsonl' : 'flat-jsonl',
       requests, repeatedRows, invalidRows, conflicts, interrupted,
       observed: requests ? {
         inputTokens: sum(ordinary, read, written), ordinaryInputTokens: ordinary,

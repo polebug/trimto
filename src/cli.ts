@@ -191,12 +191,13 @@ function readPrices(path: string) {
   throw new RangeError('Supply a valid local token price table.')
 }
 
-command('usage', 'Read flattened Claude Code api_request JSONL on stdin (8 MiB max)')
+command('usage', 'Read Claude Code request JSONL on stdin (8 MiB max)')
+  .option('--otlp', 'read OTLP JSON logs, one export envelope per line')
   .option('--rates <file>', 'replace the bundled token prices with a local JSON table')
   .action(async opts => {
     const { summarizeRequests } = await import('./adapters/claude/usage.ts')
     const prices = opts.rates === undefined ? undefined : readPrices(opts.rates)
-    const result = summarizeRequests(await stdin(), prices)
+    const result = summarizeRequests(await stdin(), prices, opts.otlp)
     console.log(opts.json ? JSON.stringify(result) : showUsage(result))
   })
 

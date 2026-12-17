@@ -72,13 +72,21 @@ Use the same threshold as the audit, or omit it on both commands. TrimTo scans t
 
 ## Check request counts
 
-`usage` consumes **one account's flattened Claude Code API request attributes** on standard input. Each line must contain one JSON object. This is a narrow input contract for exported events, independent of the static audit. An OTLP envelope or a session transcript needs conversion first. See [Claude Code request events](https://code.claude.com/docs/en/monitoring-usage#api-request-event).
+`usage` consumes **one account's flattened Claude Code API request attributes** on standard input. Each line must contain one JSON object. This is a narrow input contract for exported events, independent of the static audit. Use `--otlp` for an OTLP JSON log export. Session transcripts are unsupported. See [Claude Code request events](https://code.claude.com/docs/en/monitoring-usage#api-request-event).
 
 ```sh
 echo '{"event.name":"api_request","request_id":"example","model":"example","input_tokens":30,"cache_read_tokens":60,"cache_creation_tokens":10,"output_tokens":8,"cost_usd_micros":230}' | node dist/src/cli.js usage --json
 ```
 
-The example yields 100 input tokens, including 60 reads and 10 writes, plus 8 output tokens. The optional client estimate is in millionths of a US dollar. It is separate from actual billing.
+For a private [OTLP JSON log export](https://opentelemetry.io/docs/specs/otlp/), supply one export envelope per line from a single Claude Code account and time window. Filter the export before sharing it with TrimTo.
+
+```sh
+trimto usage --otlp --json < claude-logs.jsonl
+```
+
+The importer accepts the terminal service `claude-code`, reads `resourceLogs[].scopeLogs[].logRecords[].attributes` and selects `api_request` events. It ignores unrelated named events. Malformed envelopes, foreign resources, ambiguous selected attributes, missing request IDs and API errors increase `invalidRows` and suppress combined estimates. The importer cannot detect missing events, verify the account boundary or prove completeness. Tested with terminal version 2.1.336. The JSON report includes `format` set to `otlp-jsonl` or `flat-jsonl`. It does not persist raw exports or enable telemetry.
+
+The flattened example yields 100 input tokens, including 60 reads and 10 writes, plus 8 output tokens. The optional client estimate is in millionths of a US dollar. It is separate from actual billing.
 
 - The input limit is 8 MiB. Supply a single export from one source and account. The CLI does not discover credentials, collect raw prompts, enable logging or fetch prices.
 - An in-memory SQLite table deduplicates request IDs during the invocation. Identical selected counters count once. Conflicting IDs are excluded entirely. Counters remain partial if records are invalid, lost or interrupted. Missing estimates, invalid rows, conflicts and interrupted responses suppress the combined estimate.

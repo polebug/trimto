@@ -172,3 +172,57 @@ test('CLI refuses empty rates paths and handles provider IDs and key order', asy
   assert.match(first.stdout, /0\.000000193/)
   assert.equal(first.stdout, run('b.json').stdout)
 })
+
+test('OTLP JSON logs select request attributes, including string int64, before deduplication', () => {
+  const attr = (key, value) => ({ key, value: typeof value === 'number' ? { intValue: String(value) } : { stringValue: value } })
+  const attrs = Object.entries(event).map(([key, value]) => attr(key, value))
+  const envelope = (rows, name = 'claude-code') => ({ resourceLogs: [{
+    resource: { attributes: [attr('service.name', name), attr('user.id', 'private')] },
+    scopeLogs: [{ logRecords: rows.map(attributes => ({ attributes })) }],
+  }] })
+  const good = envelope([attrs, [attr('event.name', 'user_prompt'), attr('prompt', 'secret')]])
+  const script = fileURLToPath(new URL('../dist/src/cli.js', import.meta.url))
+  const output = spawnSync(process.execPath, [script, 'usage', '--otlp', '--json'], {
+    input: lines(good, good), encoding: 'utf8',
+  })
+  assert.equal(output.status, 0, output.stderr)
+  const report = JSON.parse(output.stdout)
+  assert.equal(report.format, 'otlp-jsonl')
+  assert.equal(report.observed.inputTokens, 100)
+  assert.equal(report.clientEstimateUsdMicros, 230)
+  assert.equal(report.repeatedRows, 1)
+  assert.doesNotMatch(output.stdout, /private|secret|mock-model|request-one/)
+  for (const bad of [
+    envelope([attrs], 'other'), envelope([[...attrs, attr('request_id', 'other')]]),
+    envelope([[attr('event.name', 'api_error')]]), envelope([attrs.filter(a => a.key !== 'request_id')]),
+    envelope([attrs.map(a => a.key === 'output_tokens' ? { key: a.key, value: { intValue: '2e5' } } : a)]),
+    { unexpected: 'unsupported' },
+  ]) {
+    const partial = summarizeRequests(lines(good, bad), undefined, true)
+    assert.equal(partial.invalidRows, 1)
+    assert.equal(partial.clientEstimateUsdMicros, null)
+    assert.equal(partial.observed.outputTokens, 8)
+  }
+})
+
+test('one malformed OTLP record does not discard unrelated numeric counters', () => {
+  function group(id, output) {
+    const attributes = Object.entries({ ...event, request_id: id }).map(([key, value]) => ({
+      key, value: typeof value === 'number' ? { intValue: key === 'output_tokens' ? output : value } : { stringValue: value },
+    }))
+    const resource = { attributes: [{ key: 'service.name', value: { stringValue: 'claude-code' } }] }
+    return { resource, scopeLogs: [{ logRecords: [{ attributes }] }] }
+  }
+  const a = group('a', 7)
+  const b = group('b', 9)
+  const partial = group('partial', '9007199254740993')
+  partial.scopeLogs.push({}, { logRecords: [{}, { attributes: 1 }] })
+  const report = summarizeRequests(lines({ resourceLogs: [a, {}, { resource: a.resource }, partial, b] }), undefined, true)
+  assert.equal(report.requests, 2)
+  assert.equal(report.invalidRows, 4)
+  assert.equal(report.observed.outputTokens, 16)
+  assert.equal(report.clientEstimateUsdMicros, null)
+  const conflict = summarizeRequests(lines({ resourceLogs: [a, b] }, { resourceLogs: [group('a', 8)] }), undefined, true)
+  assert.equal(conflict.conflicts, 1)
+  assert.equal(conflict.observed.outputTokens, 9)
+})
