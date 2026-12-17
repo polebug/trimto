@@ -129,6 +129,32 @@ inspection('recheck <baseline> <candidate>', 'Compare directories or use - for a
     print(result, opts)
   })
 
+program.command('session <project>')
+  .description('Run one JSON audit session request on stdin or export an agent report')
+  .requiredOption('--store <directory>', 'private directory outside the project')
+  .option('--threshold <bytes>', 'same threshold for all requests', threshold)
+  .option('--export <verificationId>', 'export the report for a current baseline')
+  .action(async (project, options) => {
+    const { openSession } = await import('./app/session.ts')
+    try {
+      const session = openSession(project, options.store, options.threshold)
+      try {
+        if (options.export !== undefined) {
+          console.log(JSON.stringify(session.exportReport(options.export)))
+          return
+        }
+        const request = JSON.parse(await stdin())
+        console.log(JSON.stringify(session.call(request.name, request.arguments)))
+      } finally {
+        session.close()
+      }
+    } catch (error) {
+      if (error instanceof CandidateError) throw error
+      if ((error as { errcode?: number })?.errcode === 13) throw new CandidateError('Archive full. Choose a new private store.')
+      throw new CandidateError('Check the session request, project, store permissions and references.')
+    }
+  })
+
 function readPrices(path: string) {
   try {
     const file = readInstruction(projectRoot(dirname(path)), basename(path))

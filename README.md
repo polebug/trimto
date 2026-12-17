@@ -107,3 +107,21 @@ Use `trimto usage --rates prices.json --json < requests.jsonl` to replace the wh
 ```json
 {"example-model":{"input":1000,"read":100,"write5m":1250,"write1h":2000,"output":5000}}
 ```
+
+## Keep the audit and the agent's report together
+
+On macOS or Linux, run `trimto session <project> --store <directory> --threshold 8192` once per JSON request. Use the same threshold throughout. Choose a dedicated private directory outside the project with an existing trusted parent. TrimTo creates it with mode 0700 if needed. A local SQLite database retains the evidence, agent drafts and complete proposed text in plain text. Keep it private, use a stable filesystem and remove the directory when finished. Local IDs detect mismatches. They grant no permission or protection against another process with the same OS access.
+
+Send `{"name":"audit_summary","arguments":{}}` on stdin. The response includes a project-specific snapshot ID. Use that ID with the following operations.
+
+| Operation | Arguments | Result |
+|---|---|---|
+| `get_evidence` | snapshotId, path | One file's metadata and assessment |
+| `submit_report` | snapshotId, text | reportId for the agent's initial report |
+| `propose_change` | snapshotId, reportId, path, text | candidateId and static comparison |
+| `get_result` | candidateId | References and comparison |
+| `submit_verification` | candidateId, text | verificationId for an agent note |
+
+The agent should deliver the report before proposing an edit. Submit only authorized text. Reusing a proposal is idempotent. To export JSON, add `--export <verificationId>` to the session command before changing the project. The `agentDrafts` field contains unverified prose. Only the program supplies `facts`. A changed baseline or mismatched threshold requires a new audit. Sessions never write the proposal to your project.
+
+Session stores limit each new database to 16,384 pages (normally 64 MiB). Export before the limit and start a new store when full. The database file uses mode 0600. The experimental SQLite warning, if present, goes to stderr.

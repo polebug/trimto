@@ -13,7 +13,7 @@ export function digest(content: Uint8Array | string) {
 }
 
 export function projectRoot(path: string) {
-  const root = realpathSync(path)
+  const root = realpathSync.native(path)
   if (!lstatSync(root).isDirectory()) throw new Error('Expected a directory')
   return root
 }
