@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { LogSourceCandidate } from "../core/types.js";
+import type { LogQueryEntrypoint, LogSourceCandidate } from "../core/types.js";
 
 const USAGE_COLUMN_HINTS = [
   "input_tokens",
@@ -35,20 +35,135 @@ function firstLineMatching(text: string, re: RegExp): number | undefined {
   return text.slice(0, m.index).split("\n").length;
 }
 
+function extractEnvVarNames(text: string, filterRe: RegExp): string[] {
+  const found = new Set<string>();
+  const re =
+    /(?:process\.env\.([A-Z][A-Z0-9_]{2,})|process\.env\[['"]([A-Z][A-Z0-9_]{2,})['"]\]|os\.getenv\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]|os\.environ(?:\.get)?[\[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]|^\s*([A-Z][A-Z0-9_]{2,})\s*=)/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const name = m[1] || m[2] || m[3] || m[4] || m[5];
+    if (name && filterRe.test(name)) found.add(name);
+  }
+  return Array.from(found);
+}
+
+function dedupeEntrypoints(items: LogQueryEntrypoint[], max = 4): LogQueryEntrypoint[] {
+  const seen = new Set<string>();
+  const out: LogQueryEntrypoint[] = [];
+  for (const item of items) {
+    const key = `${item.kind}:${item.file}:${item.label}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const DB_ENV_RE = /(?:DATABASE|DB|POSTGRES|PG|SUPABASE|CLICKHOUSE|MYSQL|DIRECT)_?(?:URL|URI|HOST|CONN|POOL)?/i;
+const LANGFUSE_ENV_RE = /^LANGFUSE_/i;
+const POSTHOG_ENV_RE = /^POSTHOG_/i;
+const OTEL_ENV_RE = /^OTEL_|^TRACELOOP_/i;
+const GATEWAY_ENV_RE = /(?:HELICONE|PORTKEY|AI_GATEWAY|VERCEL_AI|GATEWAY)_/i;
+
 /**
- * Zero-secret static discovery of existing LLM log/telemetry sinks in a codebase.
+ * Zero-secret static discovery of existing LLM log/telemetry sinks AND their
+ * query/access entrypoints inside the repository.
  * Never reads `.env` secrets or connects to remote services.
  */
 export function discoverLogSources(
   sourceFiles: Array<{ absPath: string; relPath: string }>,
   localDataFiles: Array<{ absPath: string; relPath: string }>,
+  metadataFiles: Array<{ absPath: string; relPath: string }> = [],
 ): LogSourceCandidate[] {
   const found = new Map<string, LogSourceCandidate>();
 
-  const add = (cand: LogSourceCandidate) => {
-    if (!found.has(cand.id)) found.set(cand.id, cand);
-  };
+  const dbEntrypoints: LogQueryEntrypoint[] = [];
+  const langfuseEntrypoints: LogQueryEntrypoint[] = [];
+  const posthogEntrypoints: LogQueryEntrypoint[] = [];
+  const otelEntrypoints: LogQueryEntrypoint[] = [];
+  const gatewayEntrypoints: LogQueryEntrypoint[] = [];
+  let preferredDbEnvVar: string | undefined;
 
+  // Step A: Scan strictly non-secret templates (.env.example / package.json / Makefile)
+  // to locate query scripts & env variable NAMES (never secret values).
+  for (const mf of metadataFiles) {
+    let text: string;
+    try {
+      text = readFileSync(mf.absPath, "utf8");
+    } catch {
+      continue;
+    }
+
+    if (/\.env\.(?:example|sample|template)$/i.test(mf.relPath)) {
+      const dbVars = extractEnvVarNames(text, DB_ENV_RE);
+      if (dbVars.length > 0) {
+        if (!preferredDbEnvVar) {
+          preferredDbEnvVar = dbVars.find((v) => /DIRECT|URL|URI/i.test(v)) ?? dbVars[0];
+        }
+        dbEntrypoints.push({
+          kind: "env_template",
+          file: mf.relPath,
+          label: `Env template (${dbVars.slice(0, 3).join(", ")})`,
+          envVarNames: dbVars.slice(0, 5),
+        });
+      }
+      const lfVars = extractEnvVarNames(text, LANGFUSE_ENV_RE);
+      if (lfVars.length > 0) {
+        langfuseEntrypoints.push({
+          kind: "env_template",
+          file: mf.relPath,
+          label: `Env template (${lfVars.slice(0, 3).join(", ")})`,
+          envVarNames: lfVars.slice(0, 5),
+        });
+      }
+      const phVars = extractEnvVarNames(text, POSTHOG_ENV_RE);
+      if (phVars.length > 0) {
+        posthogEntrypoints.push({
+          kind: "env_template",
+          file: mf.relPath,
+          label: `Env template (${phVars.slice(0, 3).join(", ")})`,
+          envVarNames: phVars.slice(0, 5),
+        });
+      }
+      const otelVars = extractEnvVarNames(text, OTEL_ENV_RE);
+      if (otelVars.length > 0) {
+        otelEntrypoints.push({
+          kind: "env_template",
+          file: mf.relPath,
+          label: `Env template (${otelVars.slice(0, 3).join(", ")})`,
+          envVarNames: otelVars.slice(0, 5),
+        });
+      }
+      const gwVars = extractEnvVarNames(text, GATEWAY_ENV_RE);
+      if (gwVars.length > 0) {
+        gatewayEntrypoints.push({
+          kind: "env_template",
+          file: mf.relPath,
+          label: `Env template (${gwVars.slice(0, 3).join(", ")})`,
+          envVarNames: gwVars.slice(0, 5),
+        });
+      }
+    } else if (/package\.json$/i.test(mf.relPath)) {
+      try {
+        const pkg = JSON.parse(text) as { scripts?: Record<string, string> };
+        for (const [scriptName, cmd] of Object.entries(pkg.scripts ?? {})) {
+          if (/(?:psql|pgcli|db:(?:query|studio|pull|shell)|clickhouse|usage|trace)/i.test(`${scriptName} ${cmd}`)) {
+            dbEntrypoints.push({
+              kind: "script",
+              file: mf.relPath,
+              label: `npm script \`${scriptName}\``,
+            });
+          }
+        }
+      } catch {
+        // ignore invalid package.json
+      }
+    }
+  }
+
+  // Step B: Scan source files for both (1) query/client entrypoints AND (2) log/telemetry sinks
+  const sourceCache: Array<{ absPath: string; relPath: string; text: string }> = [];
   for (const f of sourceFiles) {
     let text: string;
     try {
@@ -56,6 +171,75 @@ export function discoverLogSources(
     } catch {
       continue;
     }
+    sourceCache.push({ ...f, text });
+
+    // Locate DB client / ORM connection entrypoint
+    const dbClientRe =
+      /\b(?:drizzle\s*\(|new\s+PrismaClient\s*\(|new\s+Pool\s*\(|postgres\s*\(|createClient\s*\(|create_engine\s*\(|psycopg2?\.connect\s*\(|createClickHouseClient\s*\()/;
+    if (dbClientRe.test(text) && /(?:DATABASE|DB|POSTGRES|SUPABASE|CLICKHOUSE|PRISMA|drizzle|postgres|sqlalchemy|psycopg)/i.test(text)) {
+      const envVars = extractEnvVarNames(text, DB_ENV_RE);
+      if (!preferredDbEnvVar && envVars.length > 0) {
+        preferredDbEnvVar = envVars.find((v) => /DIRECT|URL|URI/i.test(v)) ?? envVars[0];
+      }
+      dbEntrypoints.push({
+        kind: "db_client",
+        file: f.relPath,
+        line: firstLineMatching(text, dbClientRe),
+        label: envVars.length > 0 ? `DB client (env: ${envVars.slice(0, 2).join(", ")})` : "DB client / ORM connection",
+        ...(envVars.length > 0 ? { envVarNames: envVars.slice(0, 4) } : {}),
+      });
+    }
+
+    // Locate platform SDK init entrypoints
+    if (/new\s+Langfuse\s*\(|Langfuse\s*\(/i.test(text)) {
+      const envVars = extractEnvVarNames(text, LANGFUSE_ENV_RE);
+      langfuseEntrypoints.push({
+        kind: "sdk_init",
+        file: f.relPath,
+        line: firstLineMatching(text, /Langfuse\s*\(/i),
+        label: envVars.length > 0 ? `Langfuse SDK init (${envVars.slice(0, 2).join(", ")})` : "Langfuse SDK client",
+        ...(envVars.length > 0 ? { envVarNames: envVars.slice(0, 4) } : {}),
+      });
+    }
+    if (/new\s+PostHog\s*\(|PostHog\s*\(/i.test(text)) {
+      const envVars = extractEnvVarNames(text, POSTHOG_ENV_RE);
+      posthogEntrypoints.push({
+        kind: "sdk_init",
+        file: f.relPath,
+        line: firstLineMatching(text, /PostHog\s*\(/i),
+        label: envVars.length > 0 ? `PostHog SDK init (${envVars.slice(0, 2).join(", ")})` : "PostHog SDK client",
+        ...(envVars.length > 0 ? { envVarNames: envVars.slice(0, 4) } : {}),
+      });
+    }
+    if (/createGateway\s*\(|helicone|portkey-ai/i.test(text)) {
+      const envVars = extractEnvVarNames(text, GATEWAY_ENV_RE);
+      gatewayEntrypoints.push({
+        kind: "sdk_init",
+        file: f.relPath,
+        line: firstLineMatching(text, /createGateway\s*\(|helicone|portkey-ai/i),
+        label: envVars.length > 0 ? `Gateway client (${envVars.slice(0, 2).join(", ")})` : "Gateway client config",
+        ...(envVars.length > 0 ? { envVarNames: envVars.slice(0, 4) } : {}),
+      });
+    }
+    if (/registerOTel|NodeSDK|@ai-sdk\/otel|OTLPTraceExporter/i.test(text)) {
+      const envVars = extractEnvVarNames(text, OTEL_ENV_RE);
+      otelEntrypoints.push({
+        kind: "sdk_init",
+        file: f.relPath,
+        line: firstLineMatching(text, /registerOTel|NodeSDK|@ai-sdk\/otel|OTLPTraceExporter/i),
+        label: envVars.length > 0 ? `OTel exporter (${envVars.slice(0, 2).join(", ")})` : "OpenTelemetry exporter setup",
+        ...(envVars.length > 0 ? { envVarNames: envVars.slice(0, 4) } : {}),
+      });
+    }
+  }
+
+  const dbEnvRef = preferredDbEnvVar ? `$${preferredDbEnvVar}` : "$DATABASE_URL";
+  const add = (cand: LogSourceCandidate) => {
+    if (!found.has(cand.id)) found.set(cand.id, cand);
+  };
+
+  for (const f of sourceCache) {
+    const text = f.text;
 
     // 1. Database usage table (Drizzle pgTable, Prisma model, SQLAlchemy __tablename__, SQL CREATE TABLE)
     const tableRe =
@@ -74,6 +258,7 @@ export function discoverLogSources(
             : "occurred_at, surface, function_id, model_id, input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens, reasoning_tokens, cost_usd, outcome";
         const hasKindCol = /\bkind\b/.test(windowSlice);
         const kindFilter = hasKindCol ? "kind = 'llm_call' AND " : "";
+        const qes = dedupeEntrypoints(dbEntrypoints);
         add({
           id: `db:${tableName}`,
           kind: "database_table",
@@ -83,7 +268,8 @@ export function discoverLogSources(
           confidence: "high",
           requiresPermission: true,
           detectedColumns: cols,
-          exportRecipe: `psql -q "$DATABASE_URL" -c "BEGIN READ ONLY; SET LOCAL statement_timeout = '45s'; COPY (SELECT ${selectList} FROM ${tableName} WHERE ${kindFilter}occurred_at >= NOW() - INTERVAL '14 days') TO STDOUT WITH (FORMAT csv, HEADER true);" > traces.csv`,
+          ...(qes.length > 0 ? { queryEntrypoints: qes } : {}),
+          exportRecipe: `psql -q "${dbEnvRef}" -c "BEGIN READ ONLY; SET LOCAL statement_timeout = '45s'; COPY (SELECT ${selectList} FROM ${tableName} WHERE ${kindFilter}occurred_at >= NOW() - INTERVAL '14 days') TO STDOUT WITH (FORMAT csv, HEADER true);" > traces.csv`,
           notes: "Contains quantitative LLM token/cost telemetry columns (no prompt text required).",
         });
       }
@@ -96,6 +282,7 @@ export function discoverLogSources(
       )
     ) {
       const cols = extractDetectedColumns(text);
+      const qes = dedupeEntrypoints(otelEntrypoints);
       add({
         id: `otel:${f.relPath}`,
         kind: "otel_telemetry",
@@ -108,6 +295,7 @@ export function discoverLogSources(
         confidence: "high",
         requiresPermission: true,
         detectedColumns: cols,
+        ...(qes.length > 0 ? { queryEntrypoints: qes } : {}),
         exportRecipe: "Export last 14d OTLP JSON spans (`gen_ai.*` / `ai.*`) or flush usage sink to local JSONL, then run `trimto audit . --traces <file>`.",
         notes: "Telemetry hook captures per-call token buckets, duration, and model metadata.",
       });
@@ -115,6 +303,7 @@ export function discoverLogSources(
 
     // 3. Langfuse
     if (/from\s+['"](?:langfuse|@langfuse\/)|import\s+langfuse|LangfuseCallbackHandler/i.test(text)) {
+      const qes = dedupeEntrypoints(langfuseEntrypoints);
       add({
         id: "platform:langfuse",
         kind: "langfuse",
@@ -124,6 +313,7 @@ export function discoverLogSources(
         confidence: "high",
         requiresPermission: true,
         detectedColumns: ["model", "inputTokens", "outputTokens", "totalCost", "traceId", "name"],
+        ...(qes.length > 0 ? { queryEntrypoints: qes } : {}),
         exportRecipe: "Export Generations (CSV/JSON) from Langfuse UI or API (`GET /api/public/observations?type=GENERATION`) for last 14d → `trimto audit . --traces langfuse.json`.",
         notes: "Detected Langfuse SDK integration in codebase.",
       });
@@ -131,6 +321,7 @@ export function discoverLogSources(
 
     // 4. PostHog LLM Analytics (`@posthog/ai` or `$ai_generation`)
     if (/@posthog\/ai|\$ai_generation|posthog\.ai/i.test(text)) {
+      const qes = dedupeEntrypoints(posthogEntrypoints);
       add({
         id: "platform:posthog",
         kind: "posthog",
@@ -140,6 +331,7 @@ export function discoverLogSources(
         confidence: "high",
         requiresPermission: true,
         detectedColumns: ["$ai_model", "$ai_input_tokens", "$ai_output_tokens", "$ai_total_cost_usd", "$ai_trace_id"],
+        ...(qes.length > 0 ? { queryEntrypoints: qes } : {}),
         exportRecipe: "Export `$ai_generation` events (last 14d, numeric properties only) as CSV/JSONL from PostHog → `trimto audit . --traces posthog.csv`.",
         notes: "Detected PostHog LLM telemetry capture.",
       });
@@ -152,6 +344,7 @@ export function discoverLogSources(
         : /portkey/i.test(text)
           ? "Portkey"
           : "AI Gateway";
+      const qes = dedupeEntrypoints(gatewayEntrypoints);
       add({
         id: `gateway:${label.toLowerCase().replace(/\s+/g, "-")}`,
         kind: /createGateway/i.test(text) ? "ai_gateway" : "helicone_portkey",
@@ -161,6 +354,7 @@ export function discoverLogSources(
         confidence: "medium",
         requiresPermission: true,
         detectedColumns: ["model", "tags/surface", "input_tokens", "output_tokens", "cost"],
+        ...(qes.length > 0 ? { queryEntrypoints: qes } : {}),
         exportRecipe: `Export last 14d usage CSV/JSONL from ${label} dashboard (grouped by tag/model) → \`trimto audit . --traces gateway.csv\`.`,
         notes: `Detected ${label} client configuration.`,
       });
@@ -185,6 +379,13 @@ export function discoverLogSources(
         confidence: "high",
         requiresPermission: false,
         detectedColumns: cols,
+        queryEntrypoints: [
+          {
+            kind: "local_file",
+            file: lf.relPath,
+            label: "Local trace file in workspace",
+          },
+        ],
         exportRecipe: `trimto audit . --traces "${lf.relPath}"`,
         notes: "Local LLM trace file detected inside workspace.",
       });

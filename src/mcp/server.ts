@@ -19,7 +19,7 @@ const TOOLS = [
   {
     name: "scan_repo",
     description:
-      "Step 1 of every TrimTo audit: statically scan an AI engineering repository (TypeScript/JS & Python) to inventory LLM SDK callsites and discover existing telemetry/billing/log sources. Always call this FIRST and ask the user for permission to access/export discovered logs before calling audit_with_traces. Read-only; never reads .env secrets or queries remote services.",
+      "Steps 1-3 of every TrimTo audit: statically scan an AI engineering repository (TypeScript/JS & Python) to (1) inventory LLM SDK callsites, (2) detect existing runtime log/telemetry sinks, and (3) locate query/access entrypoints (DB clients, SDK init files, query scripts, env var names in .env.example — never reading .env secrets). Always call this FIRST, then ask the user for authorization before running audit_with_traces.",
     inputSchema: {
       type: "object",
       properties: {
@@ -30,7 +30,7 @@ const TOOLS = [
   {
     name: "discover_log_sources",
     description:
-      "List all detected LLM telemetry/log sources in a repository (database usage tables, OpenTelemetry, Langfuse, PostHog, Helicone, local trace files) along with read-only, prompt-free export recipes. Always ask the user for explicit permission before executing any remote/database export.",
+      "List all detected LLM telemetry/log sources in a repository (database usage tables, OpenTelemetry, Langfuse, PostHog, Helicone, local trace files) along with their located query entrypoints and read-only, prompt-free export recipes. Always ask the user for explicit authorization before executing any remote/database export.",
     inputSchema: {
       type: "object",
       properties: {
@@ -41,12 +41,13 @@ const TOOLS = [
   {
     name: "audit_with_traces",
     description:
-      "Step 3 of a TrimTo audit (call AFTER scan_repo and the user log-access permission handshake): run a full Code × Runtime Trace cost-waste audit with tracesPath, or fall back to static-only analysis (omitting tracesPath) ONLY if the user declined log access or has no runtime usage data.",
+      "Step 4b of a TrimTo audit (call AFTER scan_repo and the user log-authorization handshake): run a full Code × Runtime Log audit using either tracesPath (file exported after user approval or supplied by user) or tracesText (raw CSV/JSONL/OTel log text pasted by user), OR omit both for code-only static analysis when the user declined log access and provided no logs.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Path to the target repository." },
         tracesPath: { type: "string", description: "Optional path to exported JSONL, CSV, OTel, Langfuse, or PostHog trace file." },
+        tracesText: { type: "string", description: "Optional raw log text (CSV, JSONL, OTel JSON) pasted directly by the user when declining direct DB/API access." },
         benchPaths: {
           type: "array",
           items: { type: "string" },
@@ -152,8 +153,8 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
         ? "ASK_USER_FOR_LOG_ACCESS"
         : "ASK_USER_FOR_TRACES_OR_STATIC_FALLBACK",
       guidance: hasLogSources
-        ? `Discovered ${scan.logSources.length} runtime telemetry/billing source(s). STOP and ask the user for explicit permission to access/export read-only numeric usage data from these sources first, then call audit_with_traces with tracesPath. Only fall back to static-only analysis (audit_with_traces without tracesPath) if the user declines or has no data.`
-        : "No built-in log/telemetry sinks detected in code. Ask the user if they have a provider/gateway usage CSV/JSONL export to pass to audit_with_traces; if not, proceed with static-only analysis (audit_with_traces without tracesPath).",
+        ? `Discovered ${scan.logSources.length} runtime log/telemetry source(s) and their query entrypoints. STOP and ask the user for explicit authorization to query read-only numeric usage data via those entrypoints. If approved, export and call audit_with_traces(tracesPath). If declined, ask whether the user prefers to (a) provide a local log file or paste raw log text (pass tracesPath or tracesText for combined Code + Log analysis) or (b) run code-only static analysis (call audit_with_traces without traces).`
+        : "No built-in log/telemetry sinks detected in code. Ask the user if they want to provide an exported usage file or paste raw log text (CSV/JSONL/OTel) for combined Code + Log analysis; if not, proceed with code-only static analysis (audit_with_traces without traces).",
       logSources: scan.logSources,
       callsites: scan.callsites.map((c) => ({
         file: c.file,
@@ -191,6 +192,7 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
     const report = runAudit({
       projectPath: repoPath,
       tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
+      tracesText: typeof args.tracesText === "string" ? args.tracesText : undefined,
       benchPaths,
       windowDays: typeof args.windowDays === "number" ? args.windowDays : undefined,
       share: Boolean(args.share),

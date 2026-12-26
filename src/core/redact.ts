@@ -120,7 +120,10 @@ export function redactAuditReport(report: AuditReport): AuditReport {
     map.feature(r.feature);
     if (r.functionId) map.feature(r.functionId);
   }
-  for (const ls of report.scan.logSources) map.file(ls.file);
+  for (const ls of report.scan.logSources) {
+    map.file(ls.file);
+    for (const qe of ls.queryEntrypoints ?? []) map.file(qe.file);
+  }
 
   const byFeature: Record<string, BucketBreakdown> = {};
   for (const [k, v] of Object.entries(report.byFeature)) {
@@ -165,6 +168,11 @@ export function redactAuditReport(report: AuditReport): AuditReport {
         ...ls,
         name: map.scrubText(ls.name),
         file: map.file(ls.file),
+        queryEntrypoints: ls.queryEntrypoints?.map((qe) => ({
+          ...qe,
+          file: map.file(qe.file),
+          label: map.scrubText(qe.label),
+        })),
         exportRecipe: map.scrubText(ls.exportRecipe),
         notes: map.scrubText(ls.notes),
       })),

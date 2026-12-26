@@ -47,6 +47,9 @@ export function renderScanTerminal(scan: RepoScanResult): string {
     for (const ls of scan.logSources) {
       const perm = ls.requiresPermission ? "[ask permission]" : "[local]";
       lines.push(`  · ${ls.name} ${perm}  (${ls.file}${ls.line ? `:${ls.line}` : ""})`);
+      for (const qe of (ls.queryEntrypoints ?? []).slice(0, 2)) {
+        lines.push(`    query entrypoint: ${qe.label} (${qe.file}${qe.line ? `:${qe.line}` : ""})`);
+      }
       lines.push(`    export: ${ls.exportRecipe}`);
     }
   }

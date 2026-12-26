@@ -90,6 +90,31 @@ export async function batchedTranslate(batches: string[][]) {
       );
 
       writeFileSync(
+        join(dir, "src/db/client.ts"),
+        `import { drizzle } from 'drizzle-orm/postgres-js';
+import postgres from 'postgres';
+export const sql = postgres(process.env.SUPABASE_DB_URL!);
+export const db = drizzle(sql);
+`,
+        "utf8",
+      );
+
+      writeFileSync(
+        join(dir, ".env.example"),
+        `SUPABASE_DB_URL=postgres://user:pass@localhost:5432/app
+LANGFUSE_HOST=https://cloud.langfuse.com
+`,
+        "utf8",
+      );
+
+      // Real .env must NEVER be read or leaked by discovery
+      writeFileSync(
+        join(dir, ".env"),
+        `SECRET_DO_NOT_READ_DB_URL=postgres://super:secret@prod:5432/prod\n`,
+        "utf8",
+      );
+
+      writeFileSync(
         join(dir, "src/db/schema.ts"),
         `import { Langfuse } from 'langfuse';
 export const llmUsageLogs = pgTable('llm_usage_logs', {
@@ -152,7 +177,13 @@ def label_items(items):
       assert.equal(pyCs.loopKind, "item_loop");
       assert.equal(pyCs.hasStructuredOutput, true);
 
-      assert.ok(res.logSources.some((l) => l.kind === "database_table" && l.name.includes("llm_usage_logs")));
+      const dbSource = res.logSources.find((l) => l.kind === "database_table" && l.name.includes("llm_usage_logs"))!;
+      assert.ok(dbSource);
+      assert.ok(dbSource.queryEntrypoints && dbSource.queryEntrypoints.length >= 1);
+      assert.ok(dbSource.queryEntrypoints.some((q) => q.kind === "db_client" && q.file === "src/db/client.ts"));
+      assert.ok(dbSource.queryEntrypoints.some((q) => q.kind === "env_template" && q.file === ".env.example"));
+      assert.ok(dbSource.exportRecipe.includes("$SUPABASE_DB_URL"));
+      assert.equal(JSON.stringify(res.logSources).includes("SECRET_DO_NOT_READ"), false);
       assert.ok(res.logSources.some((l) => l.kind === "langfuse"));
     } finally {
       rmSync(dir, { recursive: true, force: true });

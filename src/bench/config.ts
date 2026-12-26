@@ -100,6 +100,7 @@ export function scaffoldBenchConfig(
   const topBench = audit.findings.find((f) => f.estimatedSavings.requiresBenchVerification);
   const topCallsite = audit.scan.callsites[0];
   const feature = topBench?.featureKey ?? topCallsite?.functionId ?? topCallsite?.surface ?? "my-ai-feature";
+  const targetRootKey = topBench?.rootKey ?? "flagship_model_overprovisioning";
   const baseModel = topCallsite?.modelId ?? "gpt-4o";
   const candModel = baseModel.includes("claude")
     ? "claude-sonnet-4-5"
@@ -108,10 +109,12 @@ export function scaffoldBenchConfig(
       : "gpt-4o-mini";
 
   const yamlText = `# TrimTo Replay A/B Benchmark Configuration
-# Verify that prompt / model / reasoning optimizations save money with zero quality regressions.
+# Verify that prompt / model / reasoning / context optimizations save money with zero quality regressions.
 schemaVersion: trimto.bench-config.v1
 feature: ${feature}
-${topCallsite?.functionId ? `functionId: ${topCallsite.functionId}\n` : ""}monthlyCalls: 50000
+${topCallsite?.functionId ? `functionId: ${topCallsite.functionId}\n` : ""}targetRootKey: ${targetRootKey}
+title: "${feature} (${baseModel} -> ${candModel})"
+monthlyCalls: 50000
 budgetUsd: 2.00
 timeoutSec: 60
 casesFile: .trimto/cases.jsonl
@@ -120,12 +123,14 @@ casesFile: .trimto/cases.jsonl
 # Option B: "replay" adapter calls provider API directly with model/prompt overrides
 baseline:
   name: baseline
+  description: "Current production routing (${baseModel})"
   adapter: replay
   model: ${baseModel}
   systemPrompt: "You are a helpful, concise assistant returning valid JSON."
 
 candidates:
   - name: mid-tier
+    description: "Route to ${candModel} with identical prompt & schema contract"
     adapter: replay
     model: ${candModel}
     systemPrompt: "You are a helpful, concise assistant returning valid JSON."

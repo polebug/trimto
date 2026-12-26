@@ -6,12 +6,13 @@ import { redactAuditReport } from "../core/redact.js";
 import type { AuditReport, BenchResult, RepoScanResult } from "../core/types.js";
 import { runDetectors } from "../detectors/index.js";
 import { scanRepository } from "../scanner/index.js";
-import { loadTraces } from "../traces/index.js";
+import { loadTraces, loadTracesFromText } from "../traces/index.js";
 
 export interface RunAuditOptions {
   readonly projectPath: string;
   readonly scan?: RepoScanResult;
   readonly tracesPath?: string;
+  readonly tracesText?: string;
   readonly benchPaths?: string[];
   readonly windowDays?: number;
   readonly priceCatalogPath?: string;
@@ -66,8 +67,14 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
   const verifications = opts.benchPaths && opts.benchPaths.length > 0 ? loadBenchResults(opts.benchPaths) : undefined;
 
   let report: AuditReport;
-  if (opts.tracesPath) {
-    const traces = loadTraces(opts.tracesPath, catalog, { windowDays: opts.windowDays });
+  const hasTracesText = typeof opts.tracesText === "string" && opts.tracesText.trim().length > 0;
+  if (opts.tracesPath || hasTracesText) {
+    const traces = opts.tracesPath
+      ? loadTraces(opts.tracesPath, catalog, { windowDays: opts.windowDays })
+      : loadTracesFromText(opts.tracesText!, catalog, {
+          windowDays: opts.windowDays,
+          sourceLabel: "<pasted-logs>",
+        });
     const ledger = buildLedger(traces.llmEvents, catalog);
     const findings = runDetectors(scan, ledger, traces.toolEvents, catalog, traces.windowDays);
 

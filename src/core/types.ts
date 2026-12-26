@@ -94,6 +94,14 @@ export type LogSourceKind =
   | "ai_gateway"
   | "local_file";
 
+export interface LogQueryEntrypoint {
+  readonly kind: "db_client" | "sdk_init" | "env_template" | "script" | "local_file";
+  readonly file: string;
+  readonly line?: number;
+  readonly label: string;
+  readonly envVarNames?: string[];
+}
+
 export interface LogSourceCandidate {
   readonly id: string;
   readonly kind: LogSourceKind;
@@ -103,6 +111,7 @@ export interface LogSourceCandidate {
   readonly confidence: "high" | "medium";
   readonly requiresPermission: boolean;
   readonly detectedColumns: string[];
+  readonly queryEntrypoints?: LogQueryEntrypoint[];
   readonly exportRecipe: string;
   readonly notes: string;
 }

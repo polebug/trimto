@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { runAudit } from "../src/app/audit.js";
 import { loadPriceCatalog } from "../src/core/pricing.js";
-import { loadTraces } from "../src/traces/index.js";
+import { loadTraces, loadTracesFromText } from "../src/traces/index.js";
 
 describe("Trace Importers & D1–D7 Correlated Detectors", () => {
   const catalog = loadPriceCatalog();
@@ -104,6 +104,29 @@ describe("Trace Importers & D1–D7 Correlated Detectors", () => {
       assert.equal(phRes.format, "posthog");
       assert.equal(phRes.llmEvents.length, 1);
       assert.equal(phRes.llmEvents[0].functionId, "triage.label");
+
+      // Raw pasted log text (CSV & JSONL) works identically without a file path
+      const pastedCsv = loadTracesFromText(
+        `occurred_at,function_id,model_id,input_tokens,cached_input_tokens,output_tokens,cost_usd,outcome\n2026-12-20T10:00:00Z,support.chat,openai/gpt-5,10000,7000,500,0.025,ok\n`,
+        catalog,
+      );
+      assert.equal(pastedCsv.format, "csv");
+      assert.equal(pastedCsv.llmEvents.length, 1);
+      assert.equal(pastedCsv.llmEvents[0].reportedCostUsd, 0.025);
+
+      const pastedAudit = runAudit({
+        projectPath: dir,
+        tracesText: `${JSON.stringify({
+          occurred_at: "2026-12-20T10:00:00Z",
+          function_id: "support.chat",
+          model_id: "gpt-4o",
+          input_tokens: 4000,
+          output_tokens: 200,
+          cost_usd: 0.012,
+        })}\n`,
+      });
+      assert.equal(pastedAudit.mode, "full");
+      assert.equal(pastedAudit.overall.calls, 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

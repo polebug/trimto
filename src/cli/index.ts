@@ -98,93 +98,189 @@ Common flags:
 }
 
 /**
- * Interactive permission handshake before falling back to static-only analysis.
- * Scans never touch `.env` secrets or query remote databases silently.
+ * Interactive permission handshake following the exact 4-step workflow:
+ * 1. Scan codebase -> 2. Detect log sources -> 3. Locate query entrypoints
+ * -> 4. Ask user authorization:
+ *    - Approved: query/export via located entrypoint -> Code + Logs analysis
+ *    - Declined: either supply a local log file / paste raw log text (Code + Logs),
+ *      or fall back to code-only static analysis.
+ * Never reads `.env` secrets or queries remote services silently.
  */
 async function promptForTracesIfInteractive(
   scan: RepoScanResult,
   targetPath: string,
   lang: ReportLang,
-): Promise<string | undefined> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+): Promise<{ tracesPath?: string; tracesText?: string }> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return {};
   const zh = lang === "zh";
   const localFiles = scan.logSources.filter((s) => s.kind === "local_file");
 
   process.stdout.write(
     zh
-      ? `\n已扫描代码库：发现 ${scan.callsites.length} 个 LLM 调用点，识别到 ${scan.logSources.length} 个日志/账单源。\n`
-      : `\nScanned codebase: ${scan.callsites.length} LLM callsite(s), ${scan.logSources.length} telemetry/log source(s) discovered.\n`,
+      ? `\n[1/4 扫描代码] 发现 ${scan.callsites.length} 个 LLM 调用点。\n`
+      : `\n[1/4 Scan Code] Found ${scan.callsites.length} LLM callsite(s).\n`,
   );
 
   if (scan.logSources.length > 0) {
+    process.stdout.write(
+      zh
+        ? `[2-3/4 日志源与查询入口] 识别到 ${scan.logSources.length} 个运行日志/埋点源：\n`
+        : `[2-3/4 Log Sources & Query Entrypoints] Discovered ${scan.logSources.length} runtime telemetry/log source(s):\n`,
+    );
     scan.logSources.forEach((ls, idx) => {
       const loc = `${ls.file}${ls.line ? `:${ls.line}` : ""}`;
       const perm = ls.requiresPermission
         ? zh
-          ? "需授权导出"
-          : "requires permission"
+          ? "需授权访问"
+          : "requires authorization"
         : zh
           ? "本地可读"
           : "local file";
       process.stdout.write(`  [${idx + 1}] ${ls.name} (${loc}) — ${perm}\n`);
+      for (const qe of (ls.queryEntrypoints ?? []).slice(0, 2)) {
+        const qeLoc = `${qe.file}${qe.line ? `:${qe.line}` : ""}`;
+        process.stdout.write(
+          zh
+            ? `      查询入口：${qe.label} (${qeLoc})\n`
+            : `      query entrypoint: ${qe.label} (${qeLoc})\n`,
+        );
+      }
     });
   } else {
     process.stdout.write(
       zh
-        ? "  未在代码中自动发现内置日志源；如果你有平台导出的账单/调用日志（CSV/JSONL/OTel/Langfuse/PostHog），可直接提供路径。\n"
-        : "  No built-in telemetry sinks auto-detected; you can still supply a provider/gateway CSV, JSONL, OTel, Langfuse, or PostHog export.\n",
+        ? "[2-3/4 日志源与查询入口] 未在代码中自动发现内置日志源；你仍可提供平台导出的账单/调用日志（文件或粘贴文本）。\n"
+        : "[2-3/4 Log Sources & Query Entrypoints] No built-in telemetry sinks detected in code; you can still supply exported usage logs (file or pasted text).\n",
     );
   }
 
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
+    process.stdout.write(
+      zh
+        ? `\n[4/4 请求日志授权] 仅读取数值指标（token/费用/模型/functionId），绝不读取 Prompt 原文或 .env 密钥：\n` +
+          `  [1] 同意授权 — ${localFiles.length > 0 ? `直接使用本地日志 "${localFiles[0].file}" 或` : ""}查看基于上述入口生成的只读导出命令，完成后做【日志 + 代码联合分析】\n` +
+          `  [2] 不同意直连 — 我自己提供日志文件路径，或直接粘贴日志文本（CSV / JSONL / OTel）做【日志 + 代码联合分析】\n` +
+          `  [3] 不同意 / 暂无日志 — 仅做【纯静态代码分析】\n`
+        : `\n[4/4 Log Access Authorization] Read-only numeric metrics only (tokens/cost/model/functionId; zero prompt text or .env secrets):\n` +
+          `  [1] Approve — ${localFiles.length > 0 ? `use local "${localFiles[0].file}" or ` : ""}show read-only export command(s) for discovered query entrypoints → Code + Logs analysis\n` +
+          `  [2] Decline direct access — provide a local log file path or paste raw log text (CSV / JSONL / OTel) → Code + Logs analysis\n` +
+          `  [3] Decline / no logs — run code-only static analysis\n`,
+    );
+
+    const readPastedLogs = async (): Promise<string | undefined> => {
+      process.stdout.write(
+        zh
+          ? "\n请粘贴日志文本（CSV / JSONL / OTel JSON），最后单独输入一行 END 回车结束：\n"
+          : "\nPaste raw log text (CSV / JSONL / OTel JSON), then enter END on its own line to finish:\n",
+      );
+      const buf: string[] = [];
+      while (true) {
+        let line: string;
+        try {
+          line = await rl.question("");
+        } catch {
+          break;
+        }
+        if (line.trim() === "END") break;
+        buf.push(line);
+      }
+      const joined = buf.join("\n").trim();
+      return joined.length > 0 ? joined : undefined;
+    };
+
     while (true) {
-      const hint =
-        localFiles.length > 0
-          ? zh
-            ? `\n是否授权结合运行日志分析？输入日志文件路径 / 回车直接使用 "${localFiles[0].file}" / 输入 r 查看只读导出命令 / 输入 s 仅做静态代码分析: `
-            : `\nInclude runtime logs for real spend analysis? Enter trace path / Press Enter to use "${localFiles[0].file}" / [r] show read-only export commands / [s] static-only fallback: `
-          : zh
-            ? "\n是否授权结合运行日志分析？请输入已导出的日志文件路径 / 输入 r 查看只读导出命令 / 直接回车或输入 s 降级为静态代码分析: "
-            : "\nInclude runtime logs for real spend analysis? Enter trace file path / [r] show read-only export commands / Enter or [s] to fall back to static-only analysis: ";
+      const choice = (
+        await rl.question(
+          zh
+            ? "\n请选择 [1/2/3]（也可直接粘贴日志文件路径，回车默认 3 仅静态分析）: "
+            : "\nChoose [1/2/3] (or enter a trace file path directly; Enter = 3 static-only): ",
+        )
+      ).trim();
+      const lower = choice.toLowerCase();
 
-      const raw = (await rl.question(hint)).trim();
-      const lower = raw.toLowerCase();
-
-      if (lower === "s" || lower === "skip" || lower === "n" || lower === "no") {
-        return undefined;
+      if (!choice || lower === "3" || lower === "s" || lower === "skip" || lower === "n" || lower === "no") {
+        return {};
       }
-      if (!raw) {
+
+      if (lower === "1" || lower === "y" || lower === "yes") {
         if (localFiles.length > 0) {
-          return resolve(targetPath, localFiles[0].file);
+          return { tracesPath: resolve(targetPath, localFiles[0].file) };
         }
-        return undefined;
-      }
-      if (lower === "r" || lower === "recipe" || lower === "recipes") {
+        if (scan.logSources.length > 0) {
+          process.stdout.write(
+            zh
+              ? "\n基于已发现查询入口生成的只读导出命令（不含 Prompt 原文）：\n"
+              : "\nRead-only, prompt-free export recipes for discovered query entrypoints:\n",
+          );
+          for (const ls of scan.logSources) {
+            process.stdout.write(`  • ${ls.name}\n    ${ls.exportRecipe}\n`);
+          }
+          const exported = (
+            await rl.question(
+              zh
+                ? "\n请在另一终端执行导出后输入生成的文件路径（输入 paste 改为粘贴文本，直接回车降级为纯静态分析）: "
+                : "\nRun the export in another terminal and enter the exported file path (type 'paste' for raw text, Enter for static-only): ",
+            )
+          ).trim();
+          if (!exported) return {};
+          if (exported.toLowerCase() === "paste") {
+            const pasted = await readPastedLogs();
+            return pasted ? { tracesText: pasted } : {};
+          }
+          const candidate = resolve(exported.replace(/^['"]|['"]$/g, ""));
+          if (existsSync(candidate)) return { tracesPath: candidate };
+          process.stdout.write(
+            zh
+              ? `  找不到文件：${candidate}（请重试，或选 3 降级为静态分析）\n`
+              : `  File not found: ${candidate} (try again, or choose 3 for static-only)\n`,
+          );
+          continue;
+        }
         process.stdout.write(
           zh
-            ? "\n只读、不含 Prompt 原文的导出命令（仅含 Token/费用/模型/functionId 数值列）：\n"
-            : "\nRead-only, prompt-free export recipes (numeric token/cost/model/functionId columns only):\n",
-        );
-        for (const ls of scan.logSources) {
-          process.stdout.write(`  • ${ls.name}\n    ${ls.exportRecipe}\n`);
-        }
-        process.stdout.write(
-          zh
-            ? "可在另一终端授权执行导出后，将生成的本地文件路径粘贴到这里。\n"
-            : "Run the authorized export in another terminal, then paste the exported file path here.\n",
+            ? "  未检测到内置查询入口，请选 [2] 提供文件/粘贴文本或 [3] 仅静态分析。\n"
+            : "  No built-in query entrypoint detected; choose [2] to supply a file/text or [3] for static-only.\n",
         );
         continue;
       }
 
-      const candidate = resolve(raw.replace(/^['"]|['"]$/g, ""));
+      if (lower === "2" || lower === "paste") {
+        if (lower === "paste") {
+          const pasted = await readPastedLogs();
+          return pasted ? { tracesText: pasted } : {};
+        }
+        const provided = (
+          await rl.question(
+            zh
+              ? "请输入本地日志文件路径，或输入 paste 直接粘贴日志文本（回车降级为静态分析）: "
+              : "Enter local trace file path, or type 'paste' to paste raw log text (Enter = static-only): ",
+          )
+        ).trim();
+        if (!provided) return {};
+        if (provided.toLowerCase() === "paste") {
+          const pasted = await readPastedLogs();
+          return pasted ? { tracesText: pasted } : {};
+        }
+        const candidate = resolve(provided.replace(/^['"]|['"]$/g, ""));
+        if (existsSync(candidate)) return { tracesPath: candidate };
+        process.stdout.write(
+          zh
+            ? `  找不到文件：${candidate}（请重试，或选 3 降级为静态分析）\n`
+            : `  File not found: ${candidate} (try again, or choose 3 for static-only)\n`,
+        );
+        continue;
+      }
+
+      // Direct file path shortcut
+      const candidate = resolve(choice.replace(/^['"]|['"]$/g, ""));
       if (existsSync(candidate)) {
-        return candidate;
+        return { tracesPath: candidate };
       }
       process.stdout.write(
         zh
-          ? `  找不到文件：${candidate}（请检查路径，或输入 s 降级为静态分析）\n`
-          : `  File not found: ${candidate} (check path, or enter "s" for static-only fallback)\n`,
+          ? `  无效选项或找不到文件：${choice}（请输入 1 / 2 / 3 或有效文件路径）\n`
+          : `  Invalid option or file not found: ${choice} (enter 1, 2, 3, or a valid trace path)\n`,
       );
     }
   } finally {
@@ -279,12 +375,15 @@ async function main(): Promise<void> {
     const started = performance.now();
     const scan = scanRepository(targetPath, { includeTests: Boolean(flags["include-tests"]) });
     let tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
+    let tracesText: string | undefined;
     const staticForced = Boolean(flags.static);
 
-    // Permission-first workflow: when no --traces provided, ask user for runtime log access first;
-    // only fall back to static-only analysis if user declines, passes --static, or runs non-interactively.
+    // Permission-first workflow: scan code -> detect logs -> locate query entrypoints -> ask authorization;
+    // approve (Code + Logs), decline with user-provided file/text (Code + Logs), or code-only static fallback.
     if (!tracesPath && !staticForced && !flags.json) {
-      tracesPath = await promptForTracesIfInteractive(scan, targetPath, lang);
+      const prompted = await promptForTracesIfInteractive(scan, targetPath, lang);
+      tracesPath = prompted.tracesPath;
+      tracesText = prompted.tracesText;
     }
 
     const windowDays = typeof flags.window === "string" ? Number(flags.window) : undefined;
@@ -299,6 +398,7 @@ async function main(): Promise<void> {
       projectPath: targetPath,
       scan,
       tracesPath,
+      tracesText,
       benchPaths,
       windowDays: windowDays && Number.isFinite(windowDays) ? windowDays : undefined,
       share,
@@ -338,6 +438,12 @@ async function main(): Promise<void> {
     const { configPath, casesPath } = scaffoldBenchConfig(targetPath, audit, outFlag);
     process.stdout.write(`✔ Scaffolded replay benchmark config → ${configPath}\n`);
     process.stdout.write(`✔ Starter replay cases → ${casesPath}\n`);
+    process.stdout.write(
+      `\nNext steps:\n` +
+        `  1. Replace the starter examples in .trimto/cases.jsonl with real anonymized edge cases & critical assertions.\n` +
+        `  2. Set your provider API key (for adapter: replay) or switch to adapter: command for your local runner.\n` +
+        `  3. Run \`trimto bench .\` and merge into your final report with \`trimto audit . --traces <file> --bench .trimto/runs\`.\n`,
+    );
     return;
   }
 
@@ -396,7 +502,11 @@ async function main(): Promise<void> {
     for (const item of res.installedSkills) {
       process.stdout.write(`✔ Installed ${item.client} skill → ${item.path}\n`);
     }
-    process.stdout.write(`\nAdd the read-only MCP server to your host client config:\n${res.mcpConfigSnippet}\n`);
+    process.stdout.write(`\nRegister the read-only MCP server:\n`);
+    for (const line of res.mcpCliCommands) {
+      process.stdout.write(`  ${line}\n`);
+    }
+    process.stdout.write(`\nOr paste this MCP JSON snippet (agy / Cursor / Windsurf):\n${res.mcpConfigSnippet}\n`);
     return;
   }
 

@@ -52,6 +52,7 @@ export function scanRepository(
   const tsFiles: Array<{ absPath: string; relPath: string }> = [];
   const pyFiles: Array<{ absPath: string; relPath: string }> = [];
   const schemaOrConfigFiles: Array<{ absPath: string; relPath: string }> = [];
+  const queryMetadataFiles: Array<{ absPath: string; relPath: string }> = [];
   const localDataFiles: Array<{ absPath: string; relPath: string }> = [];
 
   const languageCounts: Record<CodeLanguage, number> = { ts: 0, js: 0, py: 0 };
@@ -103,6 +104,12 @@ export function scanRepository(
       } else if (/\.prisma$|\.sql$/i.test(name)) {
         schemaOrConfigFiles.push({ absPath, relPath });
       } else if (
+        // Strictly non-secret templates & project metadata only — NEVER read `.env` / `.env.local` / `.env.production`
+        /^(?:\.env\.(?:example|sample|template)|package\.json|Makefile)$/i.test(name) &&
+        depth <= 3
+      ) {
+        queryMetadataFiles.push({ absPath, relPath });
+      } else if (
         /\.(?:jsonl|ndjson|csv)$/i.test(name) &&
         /(?:log|trace|usage|telemetry|llm|ai|gen)/i.test(relPath)
       ) {
@@ -137,10 +144,11 @@ export function scanRepository(
   callsites.push(...pyOut.callsites);
   unboundedToolHandlers.push(...pyOut.unboundedToolHandlers);
 
-  // Pass 4: Zero-secret log-source auto-discovery
+  // Pass 4: Zero-secret log-source & query-entrypoint auto-discovery
   const logSources = discoverLogSources(
     [...tsFiles, ...pyFiles, ...schemaOrConfigFiles],
     localDataFiles,
+    queryMetadataFiles,
   );
 
   // Stable deterministic ordering

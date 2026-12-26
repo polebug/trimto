@@ -151,8 +151,29 @@ describe("Bench Verdict, Assertions, MCP Server, Host Setup & Demo", () => {
       assert.equal(payload.callsiteCount, 1);
       assert.equal(payload.nextAction, "ASK_USER_FOR_TRACES_OR_STATIC_FALLBACK");
 
+      const pastedAuditResp = (await handleMcpRequest({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "audit_with_traces",
+          arguments: {
+            path: dir,
+            tracesText:
+              "occurred_at,function_id,model_id,input_tokens,output_tokens,cost_usd\n2026-12-20T10:00:00Z,demo.chat,gpt-4o,2000,100,0.006\n",
+          },
+        },
+      })) as { result: { content: Array<{ text: string }> } };
+      const pastedPayload = JSON.parse(pastedAuditResp.result.content[0].text) as {
+        mode: string;
+        overall: { calls: number };
+      };
+      assert.equal(pastedPayload.mode, "full");
+      assert.equal(pastedPayload.overall.calls, 1);
+
       const installed = setupHostIntegrations({ projectPath: dir, clients: ["claude", "codex", "agy"], scope: "project" });
       assert.equal(installed.installedSkills.length, 3);
+      assert.ok(installed.mcpCliCommands.length >= 2);
       for (const s of installed.installedSkills) assert.equal(existsSync(s.path), true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

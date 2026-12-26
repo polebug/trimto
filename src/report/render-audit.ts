@@ -623,6 +623,13 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
     lines.push("");
     for (const ls of report.scan.logSources) {
       lines.push(`- **${ls.name}** (\`${ls.file}${ls.line ? `:${ls.line}` : ""}\`) — ${ls.notes}`);
+      if (ls.queryEntrypoints && ls.queryEntrypoints.length > 0) {
+        const qeList = ls.queryEntrypoints
+          .slice(0, 3)
+          .map((q) => `${q.label} (\`${q.file}${q.line ? `:${q.line}` : ""}\`)`)
+          .join("; ");
+        lines.push(`  - ${zh ? "查询入口" : "Query entrypoints"}: ${qeList}`);
+      }
       lines.push(`  - ${zh ? "只读导出方式" : "Read-only export"}: \`${ls.exportRecipe}\``);
     }
     lines.push("");
@@ -1318,15 +1325,22 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
 
   // 4.3 Discovered Log Sources
   const logSourceRowsHtml = report.scan.logSources
-    .map(
-      (ls) => `
+    .map((ls) => {
+      const qeHtml =
+        ls.queryEntrypoints && ls.queryEntrypoints.length > 0
+          ? `<div class="muted" style="font-size:10px; margin-top:3px;">${zh ? "入口" : "Entry"}: ${ls.queryEntrypoints
+              .slice(0, 2)
+              .map((q) => `${escapeHtml(q.label)} (${formatFileLocHtml(`${q.file}${q.line ? `:${q.line}` : ""}`)})`)
+              .join(" · ")}</div>`
+          : "";
+      return `
       <tr>
         <td style="width:24%;"><strong>${renderInlineHtml(ls.name)}</strong><div class="muted" style="font-size:10.4px; margin-top:2px;">${escapeHtml(ls.notes)}</div></td>
-        <td style="width:26%;"><span class="mono-path">${formatFileLocHtml(`${ls.file}${ls.line ? `:${ls.line}` : ""}`)}</span></td>
+        <td style="width:26%;"><span class="mono-path">${formatFileLocHtml(`${ls.file}${ls.line ? `:${ls.line}` : ""}`)}</span>${qeHtml}</td>
         <td class="nw" style="width:10%;">${ls.requiresPermission ? `<span class="pill pill-med">${zh ? "需用户授权" : "Ask User"}</span>` : `<span class="pill pill-p0">${zh ? "本地可读" : "Local"}</span>`}</td>
         <td style="width:40%;"><code>${formatBreakableCode(ls.exportRecipe)}</code></td>
-      </tr>`,
-    )
+      </tr>`;
+    })
     .join("");
 
   let htmlS1 = 0;

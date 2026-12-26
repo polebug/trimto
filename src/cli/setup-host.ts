@@ -7,6 +7,7 @@ export type HostClient = "claude" | "codex" | "agy";
 
 export interface SetupHostResult {
   readonly installedSkills: Array<{ client: HostClient; path: string }>;
+  readonly mcpCliCommands: string[];
   readonly mcpConfigSnippet: string;
 }
 
@@ -44,12 +45,17 @@ export function setupHostIntegrations(opts: {
     installedSkills.push({ client, path: dest });
   }
 
+  const mcpCliCommands = [
+    "claude mcp add trimto -- npx -y github:polebug/trimto mcp   # Claude Code",
+    "codex mcp add trimto -- npx -y github:polebug/trimto mcp    # Codex CLI",
+  ];
+
   const mcpConfigSnippet = JSON.stringify(
     {
       mcpServers: {
         trimto: {
           command: "npx",
-          args: ["-y", "trimto", "mcp"],
+          args: ["-y", "github:polebug/trimto", "mcp"],
         },
       },
     },
@@ -57,5 +63,5 @@ export function setupHostIntegrations(opts: {
     2,
   );
 
-  return { installedSkills, mcpConfigSnippet };
+  return { installedSkills, mcpCliCommands, mcpConfigSnippet };
 }

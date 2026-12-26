@@ -16,14 +16,26 @@ export interface LoadTracesOptions {
   readonly nowMs?: number;
 }
 
-export function loadTraces(
-  filePath: string,
+function looksLikeCsvText(content: string): boolean {
+  const firstLine = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  if (!firstLine) return false;
+  if (firstLine.startsWith("{") || firstLine.startsWith("[")) return false;
+  return firstLine.includes(",") && /(?:token|model|cost|timestamp|occurred_at|function|prompt|input|output)/i.test(firstLine);
+}
+
+export function loadTracesFromText(
+  content: string,
   catalog: PriceCatalog,
-  opts: LoadTracesOptions = {},
+  opts: LoadTracesOptions & {
+    readonly sourceLabel?: string;
+    readonly isCsvHint?: boolean;
+  } = {},
 ): TraceLoadResult {
-  const abs = resolve(filePath);
-  const content = readFileSync(abs, "utf8");
-  const isCsv = abs.toLowerCase().endsWith(".csv");
+  const sourceLabel = opts.sourceLabel ?? "<pasted-logs>";
+  const isCsv = opts.isCsvHint ?? looksLikeCsvText(content);
 
   let format: TraceLoadResult["format"];
   let parsed: {
@@ -36,7 +48,7 @@ export function loadTraces(
     format = "otel";
     parsed = parseOtelJson(content, catalog);
   } else {
-    const plat = detectPlatformFormat(content, abs);
+    const plat = detectPlatformFormat(content, sourceLabel);
     if (plat === "langfuse") {
       format = "langfuse";
       parsed = parseLangfuseExport(content, catalog);
@@ -77,7 +89,7 @@ export function loadTraces(
 
   return {
     format,
-    sourcePath: abs,
+    sourcePath: sourceLabel,
     llmEvents,
     toolEvents,
     skippedRows: parsed.skippedRows,
@@ -85,4 +97,18 @@ export function loadTraces(
     windowEndMs: maxTs > 0 ? maxTs : undefined,
     windowDays: opts.windowDays ?? inferredDays,
   };
+}
+
+export function loadTraces(
+  filePath: string,
+  catalog: PriceCatalog,
+  opts: LoadTracesOptions = {},
+): TraceLoadResult {
+  const abs = resolve(filePath);
+  const content = readFileSync(abs, "utf8");
+  return loadTracesFromText(content, catalog, {
+    ...opts,
+    sourceLabel: abs,
+    isCsvHint: abs.toLowerCase().endsWith(".csv"),
+  });
 }
