@@ -204,13 +204,9 @@ interface BoundVerificationSummary {
 function bindVerifications(
   allMajor: GroupedRootCause[],
   verifications: readonly BenchResult[],
-): {
-  byRef: Map<string, BoundVerificationSummary>;
-  unattached: BenchResult[];
-} {
+): Map<string, BoundVerificationSummary> {
   const bucketMap = new Map<string, BenchResult[]>();
   for (const g of allMajor) bucketMap.set(g.refNum, []);
-  const unattached: BenchResult[] = [];
 
   for (const v of verifications) {
     let target = v.targetRootKey
@@ -225,8 +221,6 @@ function bindVerifications(
     }
     if (target) {
       bucketMap.get(target.refNum)!.push(v);
-    } else {
-      unattached.push(v);
     }
   }
 
@@ -255,7 +249,7 @@ function bindVerifications(
     }
     byRef.set(g.refNum, { status, benches, approved, rejected, tradeoffs });
   }
-  return { byRef, unattached };
+  return byRef;
 }
 
 function statusLabel(status: GroupVerifyStatus, lang: ReportLang): string {
@@ -411,24 +405,6 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
   return { text, kind: "no" };
 }
 
-function conciseBenchReason(rc: RankedCandidate, baseline: BenchVariantSummary, lang: ReportLang): string {
-  const zh = lang === "zh";
-  const { summary: s, verdict: vd } = rc;
-  if (vd.verdict === "IMPROVED") {
-    const latDelta = baseline.p50Ms > 0 ? Math.round(((s.p50Ms - baseline.p50Ms) / baseline.p50Ms) * 100) : 0;
-    const latPart =
-      latDelta <= -10
-        ? zh
-          ? `，p50 快 ${Math.abs(latDelta)}%`
-          : `, p50 ${latDelta}%`
-        : "";
-    return zh
-      ? `通过率达标（核心 ${s.criticalPassed}/${s.criticalTotal}）${latPart}`
-      : `Pass held (crit ${s.criticalPassed}/${s.criticalTotal})${latPart}`;
-  }
-  return vd.reasons.map((r) => localizeReason(r, lang)).join(zh ? "；" : "; ");
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // 1. Markdown Renderer (EN & ZH)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -441,8 +417,8 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
   const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
   const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
-  const { byRef, unattached } = bindVerifications(allMajor, verifications);
-  const hasAnyVerified = verifications.length > 0;
+  const byRef = bindVerifications(allMajor, verifications);
+  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0);
   const lines: string[] = [];
 
   lines.push(
@@ -586,15 +562,18 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
 
   for (const g of allMajor) {
     const bound = byRef.get(g.refNum)!;
-    const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
-    const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
-    const savStr = fmtRangeTuple(g.savingsRangeMicroUsd);
+    const eff = resolveEffectiveRowEconomics(g, bound, lang);
+    const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
+    const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
+    const savStr = eff.savingsRangeMicroUsd
+      ? fmtRangeTuple(eff.savingsRangeMicroUsd)
+      : eff.pctOnlyLabel ?? "—";
     lines.push(`### ${g.refNum} ${g.title}`);
     lines.push("");
     lines.push(
       spendStr === "—"
-        ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)}`
-        : `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}**: ${spendStr} → **${zh ? "优化后预计" : "After Fix"}**: ${afterStr} · **${zh ? "理论可省" : "Est. Savings"}**: **${savStr}**`,
+        ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)}${eff.pctOnlyLabel ? ` · **${eff.basisLabel}**: ${eff.pctOnlyLabel}` : ""}`
+        : `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}**: ${spendStr} → **${zh ? "优化后花费" : "After Fix"}**: ${afterStr} · **${zh ? `预计可省（${wDays}天）` : `Est. Savings (${wDays}d)`}**: **${savStr}** (${eff.basisLabel})`,
     );
     lines.push(`**${zh ? "(1) 问题原因" : "(1) Root Cause"}**: ${g.mechanism}`);
     lines.push("");
@@ -631,18 +610,6 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
       }
       lines.push("");
     }
-  }
-
-  if (unattached.length > 0) {
-    lines.push(zh ? "### 附加回放实验（诊断清单外）" : "### Additional Replay Experiments");
-    lines.push("");
-    for (const v of unattached) {
-      lines.push(`- **${v.title ?? v.feature}** (Run \`${v.runId}\`):`);
-      for (const rc of rankCandidates(v)) {
-        lines.push(`  - **[${verdictLabel(rc.verdict.verdict, lang)}] ${variantDisplayName(rc.summary)}**: ${buildDecisionSummaryLine(rc, v.baseline, lang)}`);
-      }
-    }
-    lines.push("");
   }
 
   // Section 4
@@ -1009,8 +976,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const buckets = buildCostBuckets(report.overall, lang);
   const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
-  const { byRef, unattached } = bindVerifications(allMajor, verifications);
-  const hasAnyVerified = verifications.length > 0;
+  const byRef = bindVerifications(allMajor, verifications);
+  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0);
 
   // Compute progress KPIs against audit findings
   const needReplayGroups = allMajor.filter((g) => g.verificationGate === "replay_required");
@@ -1162,41 +1129,6 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
       ? `<strong>口径说明：</strong>全表花费与可省金额均统一为 <strong>${wDays} 天</strong>窗口；凡已通过 <code>trimto bench</code> 实测验证的条目，表中的「优化后花费」与「预计可省」均已直接更新为<strong>实测校准值</strong>（下方标注「实测校准 -X%」），尚未回放的条目保留「理论估算」标注。30 天月度折算详见第 3 节各项「(4) 实测回放验收」。`
       : `<strong>Accounting note:</strong> All spend and savings columns use the same <strong>${wDays}-day</strong> window. Verified items display <strong>trace-calibrated bench values</strong> in-place (tagged <code>Verified -X%</code>); unverified items keep static/trace estimates (tagged <code>Estimated</code>). 30-day annualized projections appear inside each finding's Section (4).`
   }</p>`;
-
-  // Optional secondary table ONLY if extra exploratory benchmarks aren't bound to any 3.1-3.N finding
-  const unattachedSectionHtml =
-    unattached.length > 0
-      ? `<h3>${zh ? "附加回放实验（诊断清单之外的探索验证）" : "Additional Replay Experiments (Outside Diagnostic List)"}</h3>
-  <table>
-    <thead>
-      <tr>
-        <th>${zh ? "判定" : "Decision"}</th>
-        <th>${zh ? "实验方案说明" : "Experiment & Variant"}</th>
-        <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
-        <th class="num">${zh ? "单次通过成本" : "Cost / Pass"}</th>
-        <th>${zh ? "结论" : "Verdict"}</th>
-      </tr>
-    </thead>
-    <tbody>${unattached
-      .flatMap((v) =>
-        rankCandidates(v).map((rc) => {
-          const { summary: s, verdict: vd } = rc;
-          const deltaStr =
-            vd.costPerPassedDeltaPct !== null
-              ? ` <span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
-              : "";
-          return `<tr class="${vd.verdict === "REGRESSED" ? "row-muted" : ""}">
-            <td class="nw">${verdictPill(vd.verdict, lang)}</td>
-            <td><div><strong>${escapeHtml(variantDisplayName(s))}</strong></div><div class="muted-xs">${escapeHtml(v.title ?? v.feature)} · <code>${escapeHtml(s.modelLabel)}</code></div></td>
-            <td class="num">${s.passed}/${s.total} <span class="muted-xs">(${s.criticalPassed}/${s.criticalTotal})</span></td>
-            <td class="num"><strong>${escapeHtml(fmtSpendVal(s.costPerPassedMicroUsd))}</strong>${deltaStr}</td>
-            <td>${escapeHtml(conciseBenchReason(rc, v.baseline, lang))}</td>
-          </tr>`;
-        }),
-      )
-      .join("")}</tbody>
-  </table>`
-      : "";
 
   // 3. Root-Cause & Verification Deep Dive (with (4) embedded bench right inside each 3.X!)
   const renderTraceExamples = (f: Finding, primaryLoc?: string): string => {
@@ -1387,14 +1319,6 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
       </article>`;
     })
     .join("");
-
-  const unattachedDossiersHtml =
-    unattached.length > 0
-      ? `<div class="finding-sec">
-          <h3 style="margin-top:0;">${zh ? "附加回放实验详单（诊断清单外）" : "Additional Replay Experiments"}</h3>
-          ${unattached.map((b) => renderEmbeddedBenchBlockHtml(b, lang)).join("")}
-        </div>`
-      : "";
 
   const minorRowsHtml = minorDirect
     .flatMap((g) => g.findings)
@@ -1916,11 +1840,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
       : ""
   }
 
-  ${unattachedSectionHtml}
-
   <h2>${zh ? "3. 根因与实测详单" : "3. Root-Cause & Verification Deep Dive"}</h2>
   ${dossiersHtml || `<p class="muted">${zh ? "未检出超阈值的浪费模式。" : "No waste patterns exceeded thresholds."}</p>`}
-  ${unattachedDossiersHtml}
 
   ${
     minorRowsHtml

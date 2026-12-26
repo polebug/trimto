@@ -160,19 +160,29 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
     }
     // When rule is unknown (e.g., custom/internal gateway alias) but reportedCostUsd is known,
     // apportion reported spend across token buckets using standard industry relative weights
-    // (1.0 uncached, 0.1 cache read, 1.25 5m write, 2.0 1h write, 5.0 output) instead of dumping 100% into uncachedInput.
+    // (1.0 uncached, 0.1 cache read, 1.25 5m write, 2.0 1h write, 5.0 output), including standard
+    // 2× input / 1.5× output long-context cliff surcharge above 200k (or 272k for OpenAI gpt-*).
     const wUncached = event.inputTokens * 1.0;
     const wCacheRead = event.cacheReadTokens * 0.1;
     const wCwShort = event.cacheWriteShortTokens * 1.25;
     const wCwLong = event.cacheWriteLongTokens * 2.0;
+    const wInputTotal = wUncached + wCacheRead + wCwShort + wCwLong;
     const wOutput = event.outputTokens * 5.0;
-    const wSum = wUncached + wCacheRead + wCwShort + wCwLong + wOutput;
-    if (wSum > 0 && reportedMicro > 0) {
-      const u = Math.round((reportedMicro * wUncached) / wSum);
-      const cr = Math.round((reportedMicro * wCacheRead) / wSum);
-      const cws = Math.round((reportedMicro * wCwShort) / wSum);
-      const cwl = Math.round((reportedMicro * wCwLong) / wSum);
-      const out = Math.max(0, reportedMicro - u - cr - cws - cwl);
+    const wBaseSum = wInputTotal + wOutput;
+    if (wBaseSum > 0 && reportedMicro > 0) {
+      const cliffThreshold = /(?:^|\/)gpt-/i.test(event.modelId) ? 272_000 : 200_000;
+      const isCliff = event.totalInputTokens > cliffThreshold;
+      let longContextSurcharge = 0;
+      if (isCliff) {
+        const wSurcharge = wInputTotal * 1.0 + wOutput * 0.5;
+        longContextSurcharge = Math.round((reportedMicro * wSurcharge) / (wBaseSum + wSurcharge));
+      }
+      const baseMicro = Math.max(0, reportedMicro - longContextSurcharge);
+      const u = Math.round((baseMicro * wUncached) / wBaseSum);
+      const cr = Math.round((baseMicro * wCacheRead) / wBaseSum);
+      const cws = Math.round((baseMicro * wCwShort) / wBaseSum);
+      const cwl = Math.round((baseMicro * wCwLong) / wBaseSum);
+      const out = Math.max(0, baseMicro - u - cr - cws - cwl);
       return {
         costMicroUsd: known(reportedMicro),
         buckets: {
@@ -182,9 +192,10 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
           cacheWriteShort: cws,
           cacheWriteLong: cwl,
           output: out,
+          longContextSurcharge,
         },
         rule,
-        appliedLongContextCliff: event.totalInputTokens >= 200_000,
+        appliedLongContextCliff: isCliff,
         priceSource: "reported",
       };
     }
