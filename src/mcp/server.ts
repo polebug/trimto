@@ -4,9 +4,13 @@ import * as readline from "node:readline";
 import { runAudit } from "../app/audit.js";
 import { loadBenchConfig } from "../bench/config.js";
 import { runBench } from "../bench/orchestrator.js";
+import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
+import { buildLedger } from "../core/ledger.js";
+import { loadPriceCatalog } from "../core/pricing.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
 import { scanRepository } from "../scanner/index.js";
+import { loadTraces } from "../traces/index.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -78,12 +82,13 @@ const TOOLS = [
   {
     name: "run_bench",
     description:
-      "Execute an isolated Replay A/B cost-vs-quality benchmark defined in trimto.yaml and return a 4-tier verdict (IMPROVED, NEUTRAL_OR_TRADEOFF, REGRESSED, INCOMPLETE) with critical-case hard veto.",
+      "Execute an isolated Replay A/B cost-vs-quality benchmark defined in trimto.yaml and return a 4-tier verdict (IMPROVED, NEUTRAL_OR_TRADEOFF, REGRESSED, INCOMPLETE) with critical-case hard veto and optional trace-anchored monthly savings calibration.",
     inputSchema: {
       type: "object",
       properties: {
         path: { type: "string", description: "Path to the target repository." },
         configPath: { type: "string", description: "Path to trimto.yaml (defaults to <path>/trimto.yaml)." },
+        tracesPath: { type: "string", description: "Optional runtime trace file to anchor monthly savings to real production spend, eligible share & cache hit rate." },
         outDir: { type: "string", description: "Optional output directory for bench artifacts." },
       },
       required: ["path"],
@@ -264,12 +269,29 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
       typeof args.configPath === "string" && args.configPath ? args.configPath : resolve(repoPath, "trimto.yaml"),
     );
     const { config, cases } = loadBenchConfig(configPath);
+    let calibrationOverride = config.calibration;
+    if (typeof args.tracesPath === "string" && args.tracesPath.trim()) {
+      const catalog = loadPriceCatalog();
+      const loaded = loadTraces(args.tracesPath.trim(), catalog);
+      const ledger = buildLedger(loaded.llmEvents, catalog);
+      calibrationOverride =
+        buildProductionCalibrationFromLedger({
+          feature: config.feature,
+          functionId: config.functionId,
+          targetRootKey: config.targetRootKey,
+          ledger,
+          toolEvents: loaded.toolEvents,
+          windowDays: loaded.windowDays,
+          volumeUnit: config.volumeUnit,
+        }) ?? calibrationOverride;
+    }
     const outDir =
       typeof args.outDir === "string" && args.outDir ? resolve(args.outDir) : resolve(repoPath, ".trimto/runs");
-    const artifacts = await runBench({ projectPath: repoPath, config, cases, outDir });
+    const artifacts = await runBench({ projectPath: repoPath, config, cases, calibrationOverride, outDir });
     return {
       runId: artifacts.result.runId,
       budgetTripped: artifacts.result.budgetTripped,
+      calibration: artifacts.result.calibration,
       verdicts: artifacts.result.verdicts,
       pdfPath: artifacts.pdfPath,
       mdPath: artifacts.mdPath,

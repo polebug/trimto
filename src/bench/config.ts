@@ -32,6 +32,11 @@ function validateVariant(v: unknown, label: string): BenchVariantConfig {
     reasoningEffort: typeof obj.reasoningEffort === "string" ? obj.reasoningEffort : undefined,
     maxOutputTokens: typeof obj.maxOutputTokens === "number" ? obj.maxOutputTokens : undefined,
     cacheControl: typeof obj.cacheControl === "boolean" ? obj.cacheControl : undefined,
+    overheadCostPerCallUsd:
+      typeof obj.overheadCostPerCallUsd === "number" && Number.isFinite(obj.overheadCostPerCallUsd) && obj.overheadCostPerCallUsd >= 0
+        ? obj.overheadCostPerCallUsd
+        : undefined,
+    invalidatesPrefixCache: typeof obj.invalidatesPrefixCache === "boolean" ? obj.invalidatesPrefixCache : undefined,
   };
 }
 
@@ -77,6 +82,15 @@ export function loadBenchConfig(configPath: string): { config: BenchConfig; case
       targetRootKey: typeof parsed.targetRootKey === "string" ? parsed.targetRootKey : undefined,
       title: typeof parsed.title === "string" ? parsed.title : undefined,
       monthlyCalls: typeof parsed.monthlyCalls === "number" ? parsed.monthlyCalls : undefined,
+      volumeUnit: parsed.volumeUnit === "runs" ? "runs" : parsed.volumeUnit === "calls" ? "calls" : undefined,
+      eligibleShare:
+        typeof parsed.eligibleShare === "number" && parsed.eligibleShare > 0 && parsed.eligibleShare <= 1
+          ? parsed.eligibleShare
+          : undefined,
+      calibration:
+        parsed.calibration && typeof parsed.calibration === "object"
+          ? (parsed.calibration as BenchConfig["calibration"])
+          : undefined,
       budgetUsd,
       timeoutSec: typeof parsed.timeoutSec === "number" ? parsed.timeoutSec : 60,
       baseline,
@@ -108,18 +122,39 @@ export function scaffoldBenchConfig(
       ? "gemini-2.5-flash"
       : "gpt-4o-mini";
 
+  const featureBreakdown = audit.byFeature[feature];
+  const monthScale = 30 / Math.max(1, audit.windowDays);
+  const inferredMonthlyCalls =
+    featureBreakdown && featureBreakdown.calls > 0
+      ? Math.round(featureBreakdown.calls * monthScale)
+      : 50000;
+  const inferredEligibleShare =
+    featureBreakdown &&
+    featureBreakdown.costMicroUsd.kind === "known" &&
+    featureBreakdown.costMicroUsd.value > 0 &&
+    topBench?.currentSpendMicroUsd.kind === "known" &&
+    topBench.currentSpendMicroUsd.value > 0
+      ? Math.max(
+          0.05,
+          Math.min(1, Math.round((topBench.currentSpendMicroUsd.value / featureBreakdown.costMicroUsd.value) * 100) / 100),
+        )
+      : 1;
+
   const yamlText = `# TrimTo Replay A/B Benchmark Configuration
 # Verify that prompt / model / reasoning / context optimizations save money with zero quality regressions.
+# Run with \`trimto bench . --traces <file>\` to anchor monthly savings to real production spend, cache hit rate & eligible share.
 schemaVersion: trimto.bench-config.v1
 feature: ${feature}
 ${topCallsite?.functionId ? `functionId: ${topCallsite.functionId}\n` : ""}targetRootKey: ${targetRootKey}
 title: "${feature} (${baseModel} -> ${candModel})"
-monthlyCalls: 50000
+monthlyCalls: ${inferredMonthlyCalls}
+eligibleShare: ${inferredEligibleShare}
+volumeUnit: calls
 budgetUsd: 2.00
 timeoutSec: 60
 casesFile: .trimto/cases.jsonl
 
-# Option A: "command" adapter runs your own local TS/Python entrypoint (receives case JSON on stdin)
+# Option A: "command" adapter runs your own local TS/Python entrypoint (receives case JSON on stdin; can return overheadCostUsd)
 # Option B: "replay" adapter calls provider API directly with model/prompt overrides
 baseline:
   name: baseline
@@ -133,6 +168,7 @@ candidates:
     description: "Route to ${candModel} with identical prompt & schema contract"
     adapter: replay
     model: ${candModel}
+    # overheadCostPerCallUsd: 0.0005  # Uncomment if variant adds summarizer / router / fallback lookup calls
     systemPrompt: "You are a helpful, concise assistant returning valid JSON."
 `;
 

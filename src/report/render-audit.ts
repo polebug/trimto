@@ -22,6 +22,7 @@ import {
 import {
   type RankedCandidate,
   buildDecisionSummaryLine,
+  formatSavingsRangeCompact,
   localizeReason,
   rankCandidates,
   verdictLabel,
@@ -294,19 +295,29 @@ function variantDisplayName(s: BenchVariantSummary): string {
 function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportLang): {
   text: string;
   measuredTag: string;
+  measuredSub: string;
   kind: "go" | "no" | "warn" | "none";
 } {
   const zh = lang === "zh";
-  if (bound.benches.length === 0) return { text: "", measuredTag: "", kind: "none" };
+  if (bound.benches.length === 0) return { text: "", measuredTag: "", measuredSub: "", kind: "none" };
 
   if (bound.approved.length > 0) {
     const best = bound.approved[0];
     const s = best.rc.summary;
     const vd = best.rc.verdict;
-    const pctStr =
-      vd.costPerPassedDeltaPct !== null
+    const cal = vd.calibratedMonthly;
+    const pctStr = cal
+      ? `-${cal.effectiveReductionPctRange[0].toFixed(0)}%–${cal.effectiveReductionPctRange[1].toFixed(0)}%`
+      : vd.costPerPassedDeltaPct !== null
         ? `${vd.costPerPassedDeltaPct.toFixed(1)}%`
         : "";
+    const measuredSub = cal
+      ? zh
+        ? `月省 ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}`
+        : `save ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}/mo`
+      : zh
+        ? "样本单次"
+        : "sample/pass";
     const extraApproved =
       bound.approved.length > 1
         ? zh
@@ -320,12 +331,18 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
           : `; ${bound.rejected.length} rejected`
         : "";
     const featPrefix = bound.benches.length > 1 ? `${best.bench.feature}: ` : "";
+    const calPart = cal
+      ? zh
+        ? `，生产校准月省 ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}`
+        : `, prod-calibrated save ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}/mo`
+      : "";
     const text = zh
-      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}）${extraApproved}${rejPart}`
-      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal})${extraApproved}${rejPart}`;
+      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}${calPart}）${extraApproved}${rejPart}`
+      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal}${calPart})${extraApproved}${rejPart}`;
     return {
       text,
       measuredTag: pctStr || (zh ? "可行" : "pass"),
+      measuredSub,
       kind: "go",
     };
   }
@@ -336,7 +353,7 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
     const text = zh
       ? `实测待权衡：${variantDisplayName(s)}（${s.passed}/${s.total} 通过，${top.rc.verdict.reasons.map((r) => localizeReason(r, lang)).join("；")}）`
       : `Tradeoff: ${variantDisplayName(s)} (${s.passed}/${s.total} pass; ${top.rc.verdict.reasons.join("; ")})`;
-    return { text, measuredTag: zh ? "待权衡" : "tradeoff", kind: "warn" };
+    return { text, measuredTag: zh ? "待权衡" : "tradeoff", measuredSub: "", kind: "warn" };
   }
 
   const firstRej = bound.rejected[0];
@@ -346,7 +363,7 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
   const text = zh
     ? `实测拦截（${bound.rejected.length} 个候选均未通过）：${why}`
     : `Blocked (${bound.rejected.length} candidate(s) rejected): ${why}`;
-  return { text, measuredTag: zh ? "拦截" : "blocked", kind: "no" };
+  return { text, measuredTag: zh ? "拦截" : "blocked", measuredSub: "", kind: "no" };
 }
 
 function conciseBenchReason(rc: RankedCandidate, baseline: BenchVariantSummary, lang: ReportLang): string {
@@ -779,9 +796,30 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
     .map((s, idx) => {
       const isBase = idx === 0;
       const vd = isBase ? null : v.verdicts.find((x) => x.variantName === s.name);
-      const monthly = isBase
-        ? v.verdicts[0]?.projectedMonthlyBaselineMicroUsd
-        : vd?.projectedMonthlyCandidateMicroUsd;
+      const monthlyHtml = (() => {
+        if (isBase) {
+          const baseCal = v.verdicts[0]?.calibratedMonthly;
+          if (baseCal) {
+            return `<div>${escapeHtml(formatUsdCompact(baseCal.affectedMonthlyBaselineMicroUsd))}</div><div class="muted-xs">${zh ? "受影响切片" : "affected slice"}</div>`;
+          }
+          const m = v.verdicts[0]?.projectedMonthlyBaselineMicroUsd;
+          return m ? `<div>${escapeHtml(fmtSpendVal(m))}</div><div class="muted-xs">${zh ? "未锚定" : "unanchored"}</div>` : "—";
+        }
+        if (vd?.calibratedMonthly) {
+          const cal = vd.calibratedMonthly;
+          const afterStr = formatSavingsRangeCompact(cal.afterMonthlyRangeMicroUsd);
+          const [sLo, sHi] = cal.savingsRangeMicroUsd;
+          const sub =
+            sHi < 0
+              ? `<div class="muted-xs bad">+${escapeHtml(formatUsdCompact(Math.abs(sHi)))}/${zh ? "月" : "mo"}</div>`
+              : vd.verdict === "IMPROVED"
+                ? `<div class="muted-xs sav">${zh ? "省" : "save"} ${escapeHtml(formatSavingsRangeCompact([sLo, sHi]))}</div>`
+                : `<div class="muted-xs">${zh ? "已拦截" : "blocked"}</div>`;
+          return `<div>${escapeHtml(afterStr)}</div>${sub}`;
+        }
+        const m = vd?.projectedMonthlyCandidateMicroUsd;
+        return m ? escapeHtml(fmtSpendVal(m)) : "—";
+      })();
       const deltaStr =
         vd?.costPerPassedDeltaPct !== null && vd?.costPerPassedDeltaPct !== undefined
           ? ` <span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
@@ -802,7 +840,7 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
           ${deltaStr ? `<div class="muted-xs">${deltaStr}</div>` : ""}
         </td>
         <td class="num">${(s.p50Ms / 1000).toFixed(2)}s</td>
-        <td class="num">${monthly ? escapeHtml(fmtSpendVal(monthly)) : "—"}</td>
+        <td class="num">${monthlyHtml}</td>
       </tr>`;
     })
     .join("");
@@ -853,12 +891,19 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
     .join("");
 
   const heading = v.title ? `${v.title}` : `${v.feature}`;
+  const calMeta = v.calibration
+    ? zh
+      ? ` · 锚定受影响切片 ${formatUsdCompact(v.calibration.affectedMonthlySpendMicroUsd)}/月（占模块 ${(v.calibration.eligibleShare * 100).toFixed(0)}%，线上缓存 ${(v.calibration.prodCacheHitRate * 100).toFixed(0)}%）`
+      : ` · Anchored slice ${formatUsdCompact(v.calibration.affectedMonthlySpendMicroUsd)}/mo (${(v.calibration.eligibleShare * 100).toFixed(0)}% of feature, ${(v.calibration.prodCacheHitRate * 100).toFixed(0)}% prod cache)`
+    : v.monthlyCalls
+      ? ` · ${zh ? "未锚定按月" : "Unanchored"} ${v.monthlyCalls.toLocaleString("en-US")} ${zh ? "次" : "calls"}`
+      : "";
   return `
   <div class="bench-subblock">
     <div class="bench-subhead">
       <strong>${escapeHtml(heading)}</strong>
       <span class="muted-xs">
-        <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${v.monthlyCalls ? ` · ${zh ? "按月" : "Monthly"} ${v.monthlyCalls.toLocaleString("en-US")} ${zh ? "次折算" : "calls"}` : ""}
+        <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${escapeHtml(calMeta)}
       </span>
     </div>
     <div class="vdec-list">${decItemsHtml}</div>
@@ -867,8 +912,8 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
         <tr>
           <th>${zh ? "判定" : "Decision"}</th><th>${zh ? "方案说明" : "Variant"}</th>
           <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
-          <th class="num">${zh ? "单次成本" : "Cost / Pass"}</th><th class="num">p50</th>
-          <th class="num">${zh ? "月费折算" : "Est. Monthly"}</th>
+          <th class="num">${zh ? "样本单次成本" : "Sample / Pass"}</th><th class="num">p50</th>
+          <th class="num">${v.calibration ? (zh ? "生产月费校准" : "Calibrated / Mo") : zh ? "月费折算" : "Est. Monthly"}</th>
         </tr>
       </thead>
       <tbody>${compareRowsHtml}</tbody>
@@ -984,7 +1029,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
           : '<span class="muted">—</span>';
       const benchCellHtml =
         vLine.kind === "go"
-          ? `<div class="sav"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs">${zh ? "单次成本" : "cost/pass"}</div>`
+          ? `<div class="sav"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs">${escapeHtml(vLine.measuredSub || (zh ? "样本单次" : "sample/pass"))}</div>`
           : vLine.kind === "no"
             ? `<div class="bad">${escapeHtml(vLine.measuredTag)}</div>`
             : vLine.kind === "warn"

@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runAudit } from "../app/audit.js";
+import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
+import { buildLedger } from "../core/ledger.js";
+import { loadPriceCatalog } from "../core/pricing.js";
 import type { RepoScanResult } from "../core/types.js";
+import { loadTraces } from "../traces/index.js";
 import { loadBenchConfig, scaffoldBenchConfig } from "../bench/config.js";
 import { runBench } from "../bench/orchestrator.js";
 import { runBuiltInDemo } from "../demo/index.js";
@@ -434,7 +438,8 @@ async function main(): Promise<void> {
   }
 
   if (command === "init") {
-    const audit = runAudit({ projectPath: targetPath });
+    const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
+    const audit = runAudit({ projectPath: targetPath, tracesPath });
     const { configPath, casesPath } = scaffoldBenchConfig(targetPath, audit, outFlag);
     process.stdout.write(`✔ Scaffolded replay benchmark config → ${configPath}\n`);
     process.stdout.write(`✔ Starter replay cases → ${casesPath}\n`);
@@ -442,7 +447,7 @@ async function main(): Promise<void> {
       `\nNext steps:\n` +
         `  1. Replace the starter examples in .trimto/cases.jsonl with real anonymized edge cases & critical assertions.\n` +
         `  2. Set your provider API key (for adapter: replay) or switch to adapter: command for your local runner.\n` +
-        `  3. Run \`trimto bench .\` and merge into your final report with \`trimto audit . --traces <file> --bench .trimto/runs\`.\n`,
+        `  3. Run \`trimto bench . --traces <file>\` for production-calibrated monthly savings, then merge via \`trimto audit . --traces <file> --bench .trimto/runs\`.\n`,
     );
     return;
   }
@@ -452,6 +457,26 @@ async function main(): Promise<void> {
       typeof flags.config === "string" && flags.config ? flags.config : join(targetPath, "trimto.yaml"),
     );
     const { config, cases } = loadBenchConfig(cfgPath);
+    const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
+    let calibrationOverride = config.calibration;
+    if (tracesPath) {
+      const catalog = loadPriceCatalog();
+      const windowDays = typeof flags.window === "string" ? Number(flags.window) : undefined;
+      const loaded = loadTraces(tracesPath, catalog, {
+        windowDays: windowDays && Number.isFinite(windowDays) ? windowDays : undefined,
+      });
+      const ledger = buildLedger(loaded.llmEvents, catalog);
+      calibrationOverride =
+        buildProductionCalibrationFromLedger({
+          feature: config.feature,
+          functionId: config.functionId,
+          targetRootKey: config.targetRootKey,
+          ledger,
+          toolEvents: loaded.toolEvents,
+          windowDays: loaded.windowDays,
+          volumeUnit: config.volumeUnit,
+        }) ?? calibrationOverride;
+    }
     const outDir =
       typeof flags["out-dir"] === "string" && flags["out-dir"]
         ? resolve(flags["out-dir"])
@@ -460,6 +485,7 @@ async function main(): Promise<void> {
       projectPath: targetPath,
       config,
       cases,
+      calibrationOverride,
       outDir,
       lang,
       noPdf,

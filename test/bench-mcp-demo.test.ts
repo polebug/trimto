@@ -6,7 +6,13 @@ import { describe, it } from "node:test";
 import { evaluateAssertions } from "../src/bench/assertions.js";
 import { runBench } from "../src/bench/orchestrator.js";
 import { setupHostIntegrations } from "../src/cli/setup-host.js";
-import { type BenchCase, type BenchConfig, type BenchVariantSummary, known } from "../src/core/types.js";
+import {
+  type BenchCase,
+  type BenchConfig,
+  type BenchProductionCalibration,
+  type BenchVariantSummary,
+  known,
+} from "../src/core/types.js";
 import { evaluateVariantVerdict } from "../src/core/verdict.js";
 import { runBuiltInDemo } from "../src/demo/index.js";
 import { handleMcpRequest } from "../src/mcp/server.js";
@@ -64,6 +70,83 @@ describe("Bench Verdict, Assertions, MCP Server, Host Setup & Demo", () => {
     const vBad = evaluateVariantVerdict(base, cheapBadCrit, { monthlyCalls: 100_000 });
     assert.equal(vBad.verdict, "REGRESSED");
     assert.ok(vBad.reasons[0].includes("hard veto"));
+    assert.ok(vGood.calibrationFlags?.includes("UNANCHORED"));
+  });
+
+  it("calibrates stress-skewed cold-cache compaction bench against real production spend without exaggerating savings", () => {
+    // Simulate a stress-case bench (3.3x heavier than prod avg, 0% cache hit, -96% cold reduction)
+    const mkSummary = (
+      name: string,
+      inTok: number,
+      outTok: number,
+      costMicroPerCase: number,
+      overheadMicro = 0,
+    ): BenchVariantSummary => ({
+      name,
+      description: name === "rolling-summary" ? "Rolling summary compaction" : "Baseline",
+      modelLabel: "anthropic/claude-sonnet-4-5",
+      passed: 10,
+      total: 10,
+      passRate: 1,
+      criticalPassed: 5,
+      criticalTotal: 5,
+      totalTokens: (inTok + outTok) * 10,
+      totalCostMicroUsd: known((costMicroPerCase + overheadMicro) * 10),
+      costPerPassedMicroUsd: known(costMicroPerCase + overheadMicro),
+      p50Ms: 900,
+      p95Ms: 1200,
+      outcomes: Array.from({ length: 10 }, (_, i) => ({
+        caseId: `c-${i + 1}`,
+        critical: i < 5,
+        passed: true,
+        failedAssertions: [],
+        durationMs: 900,
+        tokens: { uncachedInput: inTok, cacheRead: 0, cacheWriteShort: 0, cacheWriteLong: 0, output: outTok, reasoning: 0 },
+        costMicroUsd: known(costMicroPerCase + overheadMicro),
+        ...(overheadMicro > 0 ? { overheadCostMicroUsd: overheadMicro } : {}),
+      })),
+    });
+
+    const base = mkSummary("baseline", 30_000, 400, 100_000); // $0.10/case (stress fixture)
+    const candNoOverhead = mkSummary("rolling-summary", 1_200, 400, 4_000); // -96% raw cold bench!
+    const candWithOverhead = mkSummary("rolling-summary", 1_200, 400, 4_000, 6_000); // includes $0.006 summarizer cost
+
+    // Production reality: $3,000/mo affected slice, $0.03/call prod avg, 65% warm cache hit, 25% output cost share
+    const prodCal: BenchProductionCalibration = {
+      source: "traces",
+      volumeUnit: "calls",
+      prodMonthlyFeatureSpendMicroUsd: 6_000_000_000,
+      affectedMonthlySpendMicroUsd: 3_000_000_000,
+      eligibleShare: 0.5,
+      prodMonthlyVolume: 200_000,
+      prodAvgCostPerUnitMicroUsd: 30_000,
+      prodCacheHitRate: 0.65,
+      prodCostWeights: { uncachedInput: 0.15, cacheRead: 0.25, cacheWrite: 0.35, output: 0.25, other: 0 },
+      anchorBasis: "Cold-history cache-write slice",
+    };
+
+    const vd = evaluateVariantVerdict(base, candNoOverhead, {
+      monthlyCalls: 200_000,
+      targetRootKey: "cold_history_cache_write",
+      calibration: prodCal,
+    });
+    assert.equal(vd.verdict, "IMPROVED");
+    assert.ok(vd.calibratedMonthly);
+    // Naive $0.096 * 200k would hallucinate $19,200/mo! Calibrated must stay strictly below affected $3,000/mo AND dampened well below 96%!
+    assert.ok(vd.calibratedMonthly.savingsRangeMicroUsd[1] < 2_000_000_000);
+    assert.ok(vd.calibratedMonthly.savingsRangeMicroUsd[0] < vd.calibratedMonthly.savingsRangeMicroUsd[1]);
+    assert.ok(vd.calibratedMonthly.effectiveReductionPctRange[1] < 65);
+    assert.ok(vd.calibratedMonthly.flags.includes("SAMPLE_SKEW"));
+    assert.ok(vd.calibratedMonthly.flags.includes("COLD_CACHE_BIAS"));
+    assert.ok(vd.calibratedMonthly.flags.includes("UNACCOUNTED_OVERHEAD"));
+
+    // Reporting actual overhead removes the UNACCOUNTED_OVERHEAD flag
+    const vdOv = evaluateVariantVerdict(base, candWithOverhead, {
+      monthlyCalls: 200_000,
+      targetRootKey: "cold_history_cache_write",
+      calibration: prodCal,
+    });
+    assert.equal(vdOv.calibratedMonthly?.flags.includes("UNACCOUNTED_OVERHEAD"), false);
   });
 
   it("evaluates JSON schema, tool_called, and max_output_tokens assertions and runs command adapter bench", async () => {

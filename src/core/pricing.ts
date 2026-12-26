@@ -158,6 +158,36 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
         };
       }
     }
+    // When rule is unknown (e.g., custom/internal gateway alias) but reportedCostUsd is known,
+    // apportion reported spend across token buckets using standard industry relative weights
+    // (1.0 uncached, 0.1 cache read, 1.25 5m write, 2.0 1h write, 5.0 output) instead of dumping 100% into uncachedInput.
+    const wUncached = event.inputTokens * 1.0;
+    const wCacheRead = event.cacheReadTokens * 0.1;
+    const wCwShort = event.cacheWriteShortTokens * 1.25;
+    const wCwLong = event.cacheWriteLongTokens * 2.0;
+    const wOutput = event.outputTokens * 5.0;
+    const wSum = wUncached + wCacheRead + wCwShort + wCwLong + wOutput;
+    if (wSum > 0 && reportedMicro > 0) {
+      const u = Math.round((reportedMicro * wUncached) / wSum);
+      const cr = Math.round((reportedMicro * wCacheRead) / wSum);
+      const cws = Math.round((reportedMicro * wCwShort) / wSum);
+      const cwl = Math.round((reportedMicro * wCwLong) / wSum);
+      const out = Math.max(0, reportedMicro - u - cr - cws - cwl);
+      return {
+        costMicroUsd: known(reportedMicro),
+        buckets: {
+          ...ZERO_BUCKETS,
+          uncachedInput: u,
+          cacheRead: cr,
+          cacheWriteShort: cws,
+          cacheWriteLong: cwl,
+          output: out,
+        },
+        rule,
+        appliedLongContextCliff: event.totalInputTokens >= 200_000,
+        priceSource: "reported",
+      };
+    }
     return {
       costMicroUsd: known(reportedMicro),
       buckets: { ...ZERO_BUCKETS, uncachedInput: reportedMicro },

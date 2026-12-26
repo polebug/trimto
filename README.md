@@ -102,9 +102,9 @@ The CLI walks you interactively through Steps 1–4:
 Then, to empirically verify proposed model/context/tool changes before shipping:
 
 ```bash
-npx -y github:polebug/trimto init .    # Scaffolds trimto.yaml (with targetRootKey) & .trimto/cases.jsonl
+npx -y github:polebug/trimto init . --traces traces.csv    # Scaffolds trimto.yaml (with targetRootKey & eligibleShare) & .trimto/cases.jsonl
 # Customize cases & runner (provider API key for adapter: replay, or local script for adapter: command)
-npx -y github:polebug/trimto bench .   # Runs isolated A/B replay with critical-case hard veto
+npx -y github:polebug/trimto bench . --traces traces.csv   # Runs isolated A/B replay calibrated to real prod spend, cache hit & overhead
 npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs -o final-report.pdf
 ```
 

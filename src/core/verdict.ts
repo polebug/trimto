@@ -1,4 +1,9 @@
+import { calibrateCandidateSavings } from "./calibration.js";
 import {
+  type BenchCalibratedMonthlyEstimate,
+  type BenchCalibrationFlag,
+  type BenchProductionCalibration,
+  type BenchVariantConfig,
   type BenchVariantSummary,
   type BenchVariantVerdict,
   type BenchVerdictKind,
@@ -10,6 +15,10 @@ import {
 export interface VerdictOptions {
   readonly budgetTripped?: boolean;
   readonly monthlyCalls?: number;
+  readonly eligibleShare?: number;
+  readonly targetRootKey?: string;
+  readonly calibration?: BenchProductionCalibration;
+  readonly variantConfig?: BenchVariantConfig;
   readonly minImprovementPct?: number; // Default 5%
 }
 
@@ -23,19 +32,10 @@ export function evaluateVariantVerdict(
 
   const passDelta = candidate.passed - baseline.passed;
   const monthlyCalls = opts.monthlyCalls && opts.monthlyCalls > 0 ? opts.monthlyCalls : undefined;
-
-  const projBase: Value<number> =
-    monthlyCalls && baseline.totalCostMicroUsd.kind === "known" && baseline.total > 0
-      ? known(Math.round((baseline.totalCostMicroUsd.value / baseline.total) * monthlyCalls))
-      : unavailable("no_monthly_volume_or_cost");
-  const projCand: Value<number> =
-    monthlyCalls && candidate.totalCostMicroUsd.kind === "known" && candidate.total > 0
-      ? known(Math.round((candidate.totalCostMicroUsd.value / candidate.total) * monthlyCalls))
-      : unavailable("no_monthly_volume_or_cost");
-  const projSav: Value<number> =
-    projBase.kind === "known" && projCand.kind === "known"
-      ? known(projBase.value - projCand.value)
-      : unavailable("no_monthly_volume_or_cost");
+  const eligibleShare =
+    typeof opts.eligibleShare === "number" && opts.eligibleShare > 0 && opts.eligibleShare <= 1
+      ? opts.eligibleShare
+      : 1;
 
   const costPerPassedDeltaPct =
     baseline.costPerPassedMicroUsd.kind === "known" &&
@@ -45,6 +45,49 @@ export function evaluateVariantVerdict(
           baseline.costPerPassedMicroUsd.value) *
         100
       : null;
+
+  let calibratedMonthly: BenchCalibratedMonthlyEstimate | undefined;
+  let calibrationFlags: BenchCalibrationFlag[] | undefined;
+
+  let projBase: Value<number>;
+  let projCand: Value<number>;
+  let projSav: Value<number>;
+
+  if (opts.calibration) {
+    calibratedMonthly = calibrateCandidateSavings({
+      baseline,
+      candidate,
+      calibration: opts.calibration,
+      targetRootKey: opts.targetRootKey,
+      variantConfig: opts.variantConfig,
+      costPerPassedDeltaPct,
+    });
+    calibrationFlags = calibratedMonthly.flags.length > 0 ? calibratedMonthly.flags : undefined;
+    projBase = known(calibratedMonthly.affectedMonthlyBaselineMicroUsd);
+    const midSav = Math.round(
+      (calibratedMonthly.savingsRangeMicroUsd[0] + calibratedMonthly.savingsRangeMicroUsd[1]) / 2,
+    );
+    projSav = known(midSav);
+    projCand = known(Math.max(0, calibratedMonthly.affectedMonthlyBaselineMicroUsd - midSav));
+  } else {
+    const standaloneFlags: BenchCalibrationFlag[] = ["UNANCHORED"];
+    if (baseline.total < 10) standaloneFlags.push("SMALL_SAMPLE");
+    calibrationFlags = standaloneFlags;
+
+    const scaledVolume = monthlyCalls ? monthlyCalls * eligibleShare : undefined;
+    projBase =
+      scaledVolume && baseline.totalCostMicroUsd.kind === "known" && baseline.total > 0
+        ? known(Math.round((baseline.totalCostMicroUsd.value / baseline.total) * scaledVolume))
+        : unavailable("no_monthly_volume_or_cost");
+    projCand =
+      scaledVolume && candidate.totalCostMicroUsd.kind === "known" && candidate.total > 0
+        ? known(Math.round((candidate.totalCostMicroUsd.value / candidate.total) * scaledVolume))
+        : unavailable("no_monthly_volume_or_cost");
+    projSav =
+      projBase.kind === "known" && projCand.kind === "known"
+        ? known(projBase.value - projCand.value)
+        : unavailable("no_monthly_volume_or_cost");
+  }
 
   // 1. Check critical-case hard veto FIRST (even if budget tripped or 80% cheaper)
   const baselineCritPassed = new Set(
@@ -56,16 +99,7 @@ export function evaluateVariantVerdict(
 
   if (regressedCrit.length > 0) {
     reasons.push(`Critical case regression (hard veto): ${regressedCrit.join(", ")}`);
-    return {
-      variantName: candidate.name,
-      verdict: "REGRESSED",
-      reasons,
-      passDelta,
-      costPerPassedDeltaPct,
-      projectedMonthlyBaselineMicroUsd: projBase,
-      projectedMonthlyCandidateMicroUsd: projCand,
-      projectedMonthlySavingsMicroUsd: projSav,
-    };
+    return makeVerdict("REGRESSED");
   }
 
   // 2. Check INCOMPLETE guards
@@ -133,6 +167,8 @@ export function evaluateVariantVerdict(
       projectedMonthlyBaselineMicroUsd: projBase,
       projectedMonthlyCandidateMicroUsd: projCand,
       projectedMonthlySavingsMicroUsd: projSav,
+      ...(calibratedMonthly ? { calibratedMonthly } : {}),
+      ...(calibrationFlags ? { calibrationFlags } : {}),
     };
   }
 }

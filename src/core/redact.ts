@@ -244,6 +244,14 @@ function redactBenchWithMap(result: BenchResult, map: RedactionMap): BenchResult
     feature: feat,
     functionId: fnId,
     title: result.title ? map.scrubText(result.title) : undefined,
+    calibration: result.calibration
+      ? {
+          ...result.calibration,
+          anchorBasis: result.calibration.anchorBasis
+            ? map.scrubText(result.calibration.anchorBasis)
+            : undefined,
+        }
+      : undefined,
     baseline: redactSummary(result.baseline),
     candidates: result.candidates.map(redactSummary),
     verdicts: result.verdicts.map((v) => ({

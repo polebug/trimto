@@ -335,6 +335,41 @@ export interface BenchCase {
   readonly assertions: BenchAssertion[];
 }
 
+export type BenchCalibrationFlag =
+  | "SAMPLE_SKEW"
+  | "COLD_CACHE_BIAS"
+  | "UNACCOUNTED_OVERHEAD"
+  | "SMALL_SAMPLE"
+  | "UNANCHORED";
+
+export interface BenchProductionCalibration {
+  readonly source: "traces" | "config";
+  readonly volumeUnit: "calls" | "runs";
+  readonly prodMonthlyFeatureSpendMicroUsd: number;
+  readonly affectedMonthlySpendMicroUsd: number;
+  readonly eligibleShare: number;
+  readonly prodMonthlyVolume: number;
+  readonly prodAvgCostPerUnitMicroUsd: number;
+  readonly prodCacheHitRate: number;
+  readonly prodCostWeights: {
+    readonly uncachedInput: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+    readonly output: number;
+    readonly other: number;
+  };
+  readonly anchorBasis?: string;
+}
+
+export interface BenchCalibratedMonthlyEstimate {
+  readonly affectedMonthlyBaselineMicroUsd: number;
+  readonly afterMonthlyRangeMicroUsd: [number, number];
+  readonly savingsRangeMicroUsd: [number, number];
+  readonly effectiveReductionPctRange: [number, number];
+  readonly sampleSkewRatio: number | null;
+  readonly flags: BenchCalibrationFlag[];
+}
+
 export interface BenchVariantConfig {
   readonly name: string;
   readonly description?: string;
@@ -349,6 +384,10 @@ export interface BenchVariantConfig {
   readonly reasoningEffort?: string;
   readonly maxOutputTokens?: number;
   readonly cacheControl?: boolean;
+  /** Optional amortized auxiliary LLM cost per unit (summarizer, router, fallback lookup) in USD. */
+  readonly overheadCostPerCallUsd?: number;
+  /** True when this variant mutates the prompt prefix (e.g., rolling summary / compaction). */
+  readonly invalidatesPrefixCache?: boolean;
 }
 
 export interface BenchConfig {
@@ -358,6 +397,10 @@ export interface BenchConfig {
   readonly targetRootKey?: string;
   readonly title?: string;
   readonly monthlyCalls?: number;
+  readonly volumeUnit?: "calls" | "runs";
+  /** Share of feature traffic (0..1] eligible for this fix when running without trace calibration. */
+  readonly eligibleShare?: number;
+  readonly calibration?: BenchProductionCalibration;
   readonly budgetUsd: number;
   readonly timeoutSec?: number;
   readonly baseline: BenchVariantConfig;
@@ -374,6 +417,8 @@ export interface BenchCaseOutcome {
   readonly durationMs: number;
   readonly tokens: TokenTotals;
   readonly costMicroUsd: Value<number>;
+  /** Auxiliary call cost (summarizer/router/fallback lookup) already included in costMicroUsd. */
+  readonly overheadCostMicroUsd?: number;
   readonly error?: string;
   readonly outputPreview?: string;
 }
@@ -404,6 +449,10 @@ export interface BenchVariantVerdict {
   readonly projectedMonthlyBaselineMicroUsd: Value<number>;
   readonly projectedMonthlyCandidateMicroUsd: Value<number>;
   readonly projectedMonthlySavingsMicroUsd: Value<number>;
+  /** Production-calibrated monthly savings range anchored to real trace spend, cache hit rate & overhead. */
+  readonly calibratedMonthly?: BenchCalibratedMonthlyEstimate;
+  /** Anti-exaggeration reality flags surfaced for this candidate. */
+  readonly calibrationFlags?: BenchCalibrationFlag[];
 }
 
 export interface BenchResult {
@@ -416,6 +465,7 @@ export interface BenchResult {
   readonly targetRootKey?: string;
   readonly title?: string;
   readonly monthlyCalls?: number;
+  readonly calibration?: BenchProductionCalibration;
   readonly budgetUsd: number;
   readonly budgetTripped: boolean;
   readonly totalSpendMicroUsd: number;

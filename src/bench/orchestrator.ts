@@ -26,6 +26,7 @@ export interface RunBenchOptions {
   readonly config: BenchConfig;
   readonly cases: BenchCase[];
   readonly executor?: BenchExecutor;
+  readonly calibrationOverride?: BenchConfig["calibration"];
   readonly outDir?: string;
   readonly lang?: ReportLang;
   readonly noPdf?: boolean;
@@ -102,8 +103,19 @@ export async function runBench(opts: RunBenchOptions): Promise<RunBenchArtifacts
       }
 
       const execOut = await executor(variant, tc, opts.projectPath, timeoutSec, catalog);
-      if (execOut.costMicroUsd.kind === "known") {
-        totalSpendMicroUsd += execOut.costMicroUsd.value;
+      const staticOverheadMicro =
+        variant.overheadCostPerCallUsd && variant.overheadCostPerCallUsd > 0
+          ? Math.round(variant.overheadCostPerCallUsd * 1_000_000)
+          : 0;
+      const reportedOverheadMicro = execOut.overheadCostMicroUsd ?? 0;
+      const overheadCostMicroUsd = reportedOverheadMicro > 0 ? reportedOverheadMicro : staticOverheadMicro;
+      const effectiveCostMicroUsd =
+        execOut.costMicroUsd.kind === "known"
+          ? known(execOut.costMicroUsd.value + overheadCostMicroUsd)
+          : execOut.costMicroUsd;
+
+      if (effectiveCostMicroUsd.kind === "known") {
+        totalSpendMicroUsd += effectiveCostMicroUsd.value;
       }
 
       const evalRes = execOut.error
@@ -126,7 +138,8 @@ export async function runBench(opts: RunBenchOptions): Promise<RunBenchArtifacts
         failedAssertions: evalRes.failedAssertions,
         durationMs: execOut.durationMs,
         tokens: execOut.tokens,
-        costMicroUsd: execOut.costMicroUsd,
+        costMicroUsd: effectiveCostMicroUsd,
+        ...(overheadCostMicroUsd > 0 ? { overheadCostMicroUsd } : {}),
         error: execOut.error,
         outputPreview: execOut.text.slice(0, 180),
       });
@@ -134,7 +147,7 @@ export async function runBench(opts: RunBenchOptions): Promise<RunBenchArtifacts
         const doneCount = Array.from(outcomesByVariant.values()).reduce((s, a) => s + a.length, 0);
         const totalRuns = opts.cases.length * allVariants.length;
         const costTxt =
-          execOut.costMicroUsd.kind === "known" ? `$${(execOut.costMicroUsd.value / 1_000_000).toFixed(4)}` : "n/a";
+          effectiveCostMicroUsd.kind === "known" ? `$${(effectiveCostMicroUsd.value / 1_000_000).toFixed(4)}` : "n/a";
         process.stderr.write(
           `[${doneCount}/${totalRuns}] ${tc.id} · ${variant.name} → ${evalRes.passed ? "PASS" : "FAIL"} (${costTxt})\n`,
         );
@@ -155,10 +168,15 @@ export async function runBench(opts: RunBenchOptions): Promise<RunBenchArtifacts
   const candidateSummaries = opts.config.candidates.map((c) =>
     summarizeVariant(c, outcomesByVariant.get(c.name)!),
   );
-  const verdicts = candidateSummaries.map((cs) =>
+  const activeCalibration = opts.calibrationOverride ?? opts.config.calibration;
+  const verdicts = candidateSummaries.map((cs, idx) =>
     evaluateVariantVerdict(baselineSummary, cs, {
       budgetTripped,
-      monthlyCalls: opts.config.monthlyCalls,
+      monthlyCalls: activeCalibration?.prodMonthlyVolume ?? opts.config.monthlyCalls,
+      eligibleShare: opts.config.eligibleShare,
+      targetRootKey: opts.config.targetRootKey,
+      calibration: activeCalibration,
+      variantConfig: opts.config.candidates[idx],
     }),
   );
 
@@ -171,7 +189,8 @@ export async function runBench(opts: RunBenchOptions): Promise<RunBenchArtifacts
     functionId: opts.config.functionId,
     targetRootKey: opts.config.targetRootKey,
     title: opts.config.title,
-    monthlyCalls: opts.config.monthlyCalls,
+    monthlyCalls: activeCalibration?.prodMonthlyVolume ?? opts.config.monthlyCalls,
+    ...(activeCalibration ? { calibration: activeCalibration } : {}),
     budgetUsd: opts.config.budgetUsd,
     budgetTripped,
     totalSpendMicroUsd,

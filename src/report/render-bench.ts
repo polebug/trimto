@@ -1,6 +1,42 @@
 import { formatUsd, formatUsdCompact } from "../core/pricing.js";
-import type { BenchResult, BenchVariantSummary, BenchVariantVerdict, Value } from "../core/types.js";
+import type {
+  BenchCalibrationFlag,
+  BenchResult,
+  BenchVariantSummary,
+  BenchVariantVerdict,
+  Value,
+} from "../core/types.js";
 import type { ReportLang } from "./explain.js";
+
+export function formatCalibrationFlag(
+  flag: BenchCalibrationFlag,
+  skewRatio: number | null,
+  lang: ReportLang,
+): string {
+  const zh = lang === "zh";
+  switch (flag) {
+    case "SAMPLE_SKEW":
+      return zh
+        ? `样本偏重 ${skewRatio ? `${skewRatio.toFixed(1)}×` : ""}（已按生产切片锚定）`
+        : `sample skew ${skewRatio ? `${skewRatio.toFixed(1)}×` : ""} (trace-anchored)`;
+    case "COLD_CACHE_BIAS":
+      return zh ? "本地冷缓存偏差（已按热缓存折算）" : "cold-cache bias (warm-cache calibrated)";
+    case "UNACCOUNTED_OVERHEAD":
+      return zh ? "含未计辅助开销缓冲" : "unreported overhead buffer";
+    case "SMALL_SAMPLE":
+      return zh ? "小样本 (<10)" : "small sample (<10)";
+    case "UNANCHORED":
+      return zh ? "未锚定生产日志（请传 --traces 校准）" : "unanchored (pass --traces to calibrate)";
+  }
+}
+
+export function formatSavingsRangeCompact(range: readonly [number, number]): string {
+  const [lo, hi] = range;
+  if (Math.abs(hi - lo) < 500_000 || formatUsdCompact(lo) === formatUsdCompact(hi)) {
+    return formatUsdCompact(hi);
+  }
+  return `${formatUsdCompact(lo)}–${formatUsdCompact(hi)}`;
+}
 
 function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -120,20 +156,50 @@ export function buildDecisionSummaryLine(
   const { summary: s, verdict: vd } = rc;
   const parts: string[] = [];
 
-  // Cost delta first
+  // 1. Sample cost delta (strictly scoped to tested replay cases)
   if (vd.costPerPassedDeltaPct !== null) {
     const pct = vd.costPerPassedDeltaPct;
     if (pct < 0) {
-      parts.push(zh ? `单次通过成本降 ${Math.abs(pct).toFixed(1)}%` : `Cost/Pass ${pct.toFixed(1)}%`);
+      parts.push(zh ? `样本单次成本降 ${Math.abs(pct).toFixed(1)}%` : `Sample Cost/Pass ${pct.toFixed(1)}%`);
     } else if (pct > 0) {
-      parts.push(zh ? `单次通过成本反增 +${pct.toFixed(1)}%` : `Cost/Pass +${pct.toFixed(1)}% higher`);
+      parts.push(zh ? `样本单次成本反增 +${pct.toFixed(1)}%` : `Sample Cost/Pass +${pct.toFixed(1)}%`);
     } else {
-      parts.push(zh ? "单次成本持平" : "Cost/Pass flat");
+      parts.push(zh ? "样本单次成本持平" : "Sample Cost/Pass flat");
     }
   }
 
-  // Monthly projection
-  if (
+  // 2. Production-calibrated monthly savings (or explicit unanchored warning)
+  if (vd.calibratedMonthly) {
+    const cal = vd.calibratedMonthly;
+    const [savLo, savHi] = cal.savingsRangeMicroUsd;
+    const [redLo, redHi] = cal.effectiveReductionPctRange;
+    const sliceStr = formatUsdCompact(cal.affectedMonthlyBaselineMicroUsd);
+
+    if (savHi < 0) {
+      parts.push(
+        zh
+          ? `生产校准月增 +${formatUsdCompact(Math.abs(savHi))}/月（受影响切片 ${sliceStr}/月）`
+          : `prod-calibrated +${formatUsdCompact(Math.abs(savHi))}/mo (affected slice ${sliceStr}/mo)`,
+      );
+    } else if (vd.verdict === "IMPROVED") {
+      const rangeStr = formatSavingsRangeCompact([savLo, savHi]);
+      const redStr =
+        Math.abs(redHi - redLo) >= 1
+          ? `${redLo.toFixed(0)}%–${redHi.toFixed(0)}%`
+          : `${redHi.toFixed(0)}%`;
+      parts.push(
+        zh
+          ? `生产校准月省 ${rangeStr}（受影响切片 ${sliceStr}/月，实效降 ${redStr}）`
+          : `prod-calibrated save ${rangeStr}/mo (affected slice ${sliceStr}/mo, eff. -${redStr})`,
+      );
+    } else if (vd.verdict === "REGRESSED" && (vd.costPerPassedDeltaPct === null || vd.costPerPassedDeltaPct < 0)) {
+      parts.push(
+        zh
+          ? "虽样本表面更便宜，但质量不达标已拦截"
+          : "cheaper on raw tokens, but blocked by quality gate",
+      );
+    }
+  } else if (
     vd.projectedMonthlyBaselineMicroUsd.kind === "known" &&
     vd.projectedMonthlyCandidateMicroUsd.kind === "known" &&
     vd.projectedMonthlySavingsMicroUsd.kind === "known"
@@ -144,25 +210,25 @@ export function buildDecisionSummaryLine(
     if (sav < 0) {
       parts.push(
         zh
-          ? `月费 ${bStr} → ${cStr}（月增 +${formatUsdCompact(Math.abs(sav))}）`
-          : `monthly ${bStr} → ${cStr} (+${formatUsdCompact(Math.abs(sav))}/mo)`,
+          ? `未锚定月费 ${bStr} → ${cStr}（月增 +${formatUsdCompact(Math.abs(sav))}）`
+          : `unanchored ${bStr} → ${cStr}/mo (+${formatUsdCompact(Math.abs(sav))}/mo)`,
       );
     } else if (vd.verdict === "IMPROVED") {
       parts.push(
         zh
-          ? `月费 ${bStr} → ${cStr}（预计月省 ${formatUsdCompact(sav)}）`
-          : `monthly ${bStr} → ${cStr} (est. save ${formatUsdCompact(sav)}/mo)`,
+          ? `未锚定外推上限 ${bStr} → ${cStr}/月（传 --traces 校准生产月省）`
+          : `unanchored upper bound ${bStr} → ${cStr}/mo (pass --traces to calibrate)`,
       );
     } else if (vd.verdict === "REGRESSED" && (vd.costPerPassedDeltaPct === null || vd.costPerPassedDeltaPct < 0)) {
       parts.push(
         zh
-          ? `虽表面低 ${formatUsdCompact(sav)}/月，但质量不达标已拦截`
-          : `${formatUsdCompact(sav)}/mo cheaper on raw tokens, but blocked by quality gate`,
+          ? "虽样本表面更便宜，但质量不达标已拦截"
+          : "cheaper on raw tokens, but blocked by quality gate",
       );
     }
   }
 
-  // Quality & latency
+  // 3. Quality & latency
   const reasons = vd.reasons.map((r) => localizeReason(r, lang));
   if (vd.verdict === "IMPROVED") {
     const latDelta = baseline.p50Ms > 0 ? Math.round(((s.p50Ms - baseline.p50Ms) / baseline.p50Ms) * 100) : 0;
@@ -176,6 +242,15 @@ export function buildDecisionSummaryLine(
     }
   } else {
     for (const r of reasons) parts.push(r);
+  }
+
+  // 4. Calibration reality flags (concise, transparent)
+  const flags = vd.calibratedMonthly?.flags ?? vd.calibrationFlags ?? [];
+  const visibleFlags = flags.filter((f) => !(f === "UNANCHORED" && vd.verdict === "REGRESSED"));
+  if (visibleFlags.length > 0 && vd.verdict !== "REGRESSED") {
+    const skew = vd.calibratedMonthly?.sampleSkewRatio ?? null;
+    const tagList = visibleFlags.map((f) => formatCalibrationFlag(f, skew, lang)).join(" · ");
+    parts.push(zh ? `校准提示：${tagList}` : `Calibration: ${tagList}`);
   }
 
   return parts.join(zh ? "；" : "; ");
@@ -255,13 +330,15 @@ export function renderBenchHtml(result: BenchResult, lang: ReportLang = "en"): s
 
   const bestApproved = approved[0];
   const bestSavingsText =
-    bestApproved && bestApproved.verdict.projectedMonthlySavingsMicroUsd.kind === "known"
-      ? `${formatUsdCompact(bestApproved.verdict.projectedMonthlySavingsMicroUsd.value)}/${zh ? "月" : "mo"}`
+    bestApproved && bestApproved.verdict.calibratedMonthly
+      ? `${formatSavingsRangeCompact(bestApproved.verdict.calibratedMonthly.savingsRangeMicroUsd)}/${zh ? "月" : "mo"}`
       : bestApproved && bestApproved.verdict.costPerPassedDeltaPct !== null
         ? `${bestApproved.verdict.costPerPassedDeltaPct.toFixed(1)}%`
         : "—";
   const bestSubText = bestApproved
-    ? `${bestApproved.summary.name} (${bestApproved.verdict.costPerPassedDeltaPct !== null ? `${bestApproved.verdict.costPerPassedDeltaPct.toFixed(1)}%` : ""})`
+    ? bestApproved.verdict.calibratedMonthly
+      ? `${bestApproved.summary.name} (${zh ? "生产校准" : "trace-calibrated"})`
+      : `${bestApproved.summary.name} (${zh ? "样本单次降幅" : "sample delta"})`
     : zh
       ? "保持现网基线"
       : "Keep baseline";
@@ -308,9 +385,30 @@ export function renderBenchHtml(result: BenchResult, lang: ReportLang = "en"): s
     .map((s, idx) => {
       const isBase = idx === 0;
       const vd = isBase ? null : result.verdicts.find((v) => v.variantName === s.name);
-      const monthly = isBase
-        ? result.verdicts[0]?.projectedMonthlyBaselineMicroUsd
-        : vd?.projectedMonthlyCandidateMicroUsd;
+      const monthlyHtml = (() => {
+        if (isBase) {
+          const baseCal = result.verdicts[0]?.calibratedMonthly;
+          if (baseCal) {
+            return `<div>${escapeHtml(formatUsdCompact(baseCal.affectedMonthlyBaselineMicroUsd))}</div><div class="muted" style="font-size:9.5px;">${zh ? "受影响切片" : "affected slice"}</div>`;
+          }
+          const m = result.verdicts[0]?.projectedMonthlyBaselineMicroUsd;
+          return m ? `${escapeHtml(fmtUsdVal(m))}<div class="muted" style="font-size:9.5px;">${zh ? "未锚定" : "unanchored"}</div>` : "—";
+        }
+        if (vd?.calibratedMonthly) {
+          const cal = vd.calibratedMonthly;
+          const afterStr = formatSavingsRangeCompact(cal.afterMonthlyRangeMicroUsd);
+          const [sLo, sHi] = cal.savingsRangeMicroUsd;
+          const sub =
+            sHi < 0
+              ? `<div class="bad" style="font-size:9.5px;">+${escapeHtml(formatUsdCompact(Math.abs(sHi)))}/${zh ? "月" : "mo"}</div>`
+              : vd.verdict === "IMPROVED"
+                ? `<div class="sav" style="font-size:9.5px;">${zh ? "省" : "save"} ${escapeHtml(formatSavingsRangeCompact([sLo, sHi]))}</div>`
+                : `<div class="muted" style="font-size:9.5px;">${zh ? "已拦截" : "blocked"}</div>`;
+          return `<div>${escapeHtml(afterStr)}</div>${sub}`;
+        }
+        const m = vd?.projectedMonthlyCandidateMicroUsd;
+        return m ? escapeHtml(fmtUsdVal(m)) : "—";
+      })();
       const deltaStr =
         vd?.costPerPassedDeltaPct !== null && vd?.costPerPassedDeltaPct !== undefined
           ? `<span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
@@ -326,7 +424,7 @@ export function renderBenchHtml(result: BenchResult, lang: ReportLang = "en"): s
         <td class="num">${fmtTok(s.totalTokens)}</td>
         <td class="num"><strong>${escapeHtml(fmtUsdVal(s.costPerPassedMicroUsd))}</strong> ${deltaStr}</td>
         <td class="num">${(s.p50Ms / 1000).toFixed(2)}s</td>
-        <td class="num">${monthly ? escapeHtml(fmtUsdVal(monthly)) : "—"}</td>
+        <td class="num">${monthlyHtml}</td>
       </tr>`;
     })
     .join("");

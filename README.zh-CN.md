@@ -99,9 +99,9 @@ CLI 会按 4 步交互式引导你完成诊断：
 后续如需对候选降本方案做上线前回放验证：
 
 ```bash
-npx -y github:polebug/trimto init .                                                   # 生成 trimto.yaml 与示例用例
+npx -y github:polebug/trimto init . --traces traces.csv                                # 生成绑定根因与受影响占比的 trimto.yaml 与示例用例
 # 按实际业务补充 .trimto/cases.jsonl，配置模型 API Key（adapter: replay）或本地脚本（adapter: command）
-npx -y github:polebug/trimto bench .                                                  # 跑隔离 A/B 回放 + 核心用例硬否决
+npx -y github:polebug/trimto bench . --traces traces.csv                               # 跑隔离 A/B 回放 + 核心用例硬否决 + 生产口径校准
 npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs --lang zh -o final-report.zh.pdf
 ```
 

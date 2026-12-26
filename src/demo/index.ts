@@ -4,8 +4,12 @@ import { join } from "node:path";
 import { runAudit } from "../app/audit.js";
 import type { BenchExecutor } from "../bench/adapters.js";
 import { runBench } from "../bench/orchestrator.js";
+import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
+import { buildLedger } from "../core/ledger.js";
+import { loadPriceCatalog } from "../core/pricing.js";
 import { redactAuditReport } from "../core/redact.js";
 import { type AuditReport, type BenchCase, type BenchConfig, type BenchResult, known } from "../core/types.js";
+import { loadTraces } from "../traces/index.js";
 
 export interface DemoRunOutput {
   readonly audit: AuditReport;
@@ -305,11 +309,25 @@ def classify_tickets(items):
       };
     };
 
+    const catalog = loadPriceCatalog();
+    const loadedTraces = loadTraces(tracesPath, catalog, { windowDays: 14 });
+    const demoLedger = buildLedger(loadedTraces.llmEvents, catalog);
+    const demoCalibration = buildProductionCalibrationFromLedger({
+      feature: demoBenchConfig.feature,
+      functionId: demoBenchConfig.functionId,
+      targetRootKey: demoBenchConfig.targetRootKey,
+      ledger: demoLedger,
+      toolEvents: loadedTraces.toolEvents,
+      findings: rawAudit.findings,
+      windowDays: 14,
+    });
+
     const benchOut = await runBench({
       projectPath: workDir,
       config: demoBenchConfig,
       cases: demoCases,
       executor: fakeExec,
+      calibrationOverride: demoCalibration,
     });
 
     const audit = redactAuditReport({

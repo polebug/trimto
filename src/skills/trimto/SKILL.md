@@ -49,8 +49,8 @@ Then ask the user to choose:
 ### Step 4: Run Finding-Bound Replay A/B Benchmarks (`trimto bench`)
 For every `UNVERIFIED` finding worth optimizing:
 - Call `inspect_callsite(path, file, line)` (or read cited files) to design concrete candidate optimizations (plus an optional aggressive control variant to verify the quality gate catches real regressions).
-- Configure `trimto.yaml` (`trimto init`) with `targetRootKey`, `title`, plain-language candidate `description`s, and representative cases in `.trimto/cases.jsonl` with critical assertions (`json_schema`, `tool_called`, `custom_command`).
-- Run `run_bench` (MCP) or `trimto bench .` to obtain an isolated `IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE` verdict.
+- Configure `trimto.yaml` (`trimto init --traces <file>`) with `targetRootKey`, `title`, plain-language candidate `description`s, `overheadCostPerCallUsd` (or runner `overheadCostUsd`) when the variant adds summarizer/router/lookup calls, and representative cases in `.trimto/cases.jsonl` with critical assertions (`json_schema`, `tool_called`, `custom_command`).
+- Run `run_bench` (MCP, passing `tracesPath` for trace-anchored calibration) or `trimto bench . --traces <file>` to obtain an isolated `IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE` verdict with production-calibrated monthly savings (never raw unanchored stress-case extrapolation).
 
 ### Step 5: Generate ONE Unified Final Report & Apply Verified Changes
 - Re-run `audit_with_traces` with `benchPaths` (MCP) or CLI `trimto audit . --traces <file> --bench .trimto/runs -o final-report.pdf` to merge all bench receipts back into **one unified report**, updating every finding row in-place (`VERIFIED · SHIP` / `VERIFIED · BLOCKED` / `UNVERIFIED` / `NO REPLAY`) and embedding detailed `(4) Replay Verification Results` inside each finding dossier.

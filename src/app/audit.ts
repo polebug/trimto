@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildLedger, emptyBreakdown } from "../core/ledger.js";
+import { recalibrateBenchResultWithLedger } from "../core/calibration.js";
 import { loadPriceCatalog } from "../core/pricing.js";
 import { redactAuditReport } from "../core/redact.js";
 import type { AuditReport, BenchResult, RepoScanResult } from "../core/types.js";
@@ -77,6 +78,9 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
         });
     const ledger = buildLedger(traces.llmEvents, catalog);
     const findings = runDetectors(scan, ledger, traces.toolEvents, catalog, traces.windowDays);
+    const calibratedVerifications = verifications?.map((v) =>
+      recalibrateBenchResultWithLedger(v, ledger, traces.toolEvents, findings, traces.windowDays),
+    );
 
     report = {
       schemaVersion: "trimto.audit.v2",
@@ -97,7 +101,9 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
       byModel: ledger.byModel,
       outlierRuns: ledger.outlierRuns,
       findings,
-      ...(verifications && verifications.length > 0 ? { verifications } : {}),
+      ...(calibratedVerifications && calibratedVerifications.length > 0
+        ? { verifications: calibratedVerifications }
+        : {}),
     };
   } else {
     const emptyLedger = {

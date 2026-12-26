@@ -20,6 +20,8 @@ export interface VariantExecutionOutput {
   readonly durationMs: number;
   readonly tokens: TokenTotals;
   readonly costMicroUsd: Value<number>;
+  /** Auxiliary call cost (summarizer/router/lookup) reported by runner, in micro-USD. */
+  readonly overheadCostMicroUsd?: number;
   readonly error?: string;
 }
 
@@ -103,6 +105,10 @@ export async function runCommandAdapter(
       catalog,
     );
     const priced = ev ? priceEvent(ev, catalog) : null;
+    const overheadCostMicroUsd =
+      typeof parsed.overheadCostUsd === "number" && Number.isFinite(parsed.overheadCostUsd) && parsed.overheadCostUsd > 0
+        ? Math.round(parsed.overheadCostUsd * 1_000_000)
+        : undefined;
     const outVal = parsed.output;
     const text = typeof outVal === "string" ? outVal : JSON.stringify(outVal ?? "");
     return {
@@ -122,6 +128,7 @@ export async function runCommandAdapter(
           }
         : ZERO_TOK,
       costMicroUsd: priced ? priced.costMicroUsd : unavailable("missing_usage"),
+      ...(overheadCostMicroUsd !== undefined ? { overheadCostMicroUsd } : {}),
     };
   } catch (err) {
     const durationMs = Math.round(performance.now() - started);

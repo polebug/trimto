@@ -2,7 +2,12 @@ import { totalTokensOf } from "../core/ledger.js";
 import { formatUsd, formatUsdCompact } from "../core/pricing.js";
 import type { AuditReport, BenchResult, RepoScanResult } from "../core/types.js";
 import { type ReportLang, groupFindingsByRootCause } from "./explain.js";
-import { rankCandidates, verdictLabel } from "./render-bench.js";
+import {
+  formatCalibrationFlag,
+  formatSavingsRangeCompact,
+  rankCandidates,
+  verdictLabel,
+} from "./render-bench.js";
 
 function fmtTok(n: number): string {
   const abs = Math.abs(n);
@@ -108,8 +113,12 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
             vd.costPerPassedDeltaPct !== null
               ? ` (${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)`
               : "";
+          const calNote =
+            vd.calibratedMonthly && vd.verdict === "IMPROVED"
+              ? ` · prod-calibrated save ${formatSavingsRangeCompact(vd.calibratedMonthly.savingsRangeMicroUsd)}/mo (eff. -${vd.calibratedMonthly.effectiveReductionPctRange[0].toFixed(0)}%–${vd.calibratedMonthly.effectiveReductionPctRange[1].toFixed(0)}%)`
+              : "";
           lines.push(
-            `      ↳ [${verdictLabel(vd.verdict, "en")}] ${c.description ?? c.name} (${c.passed}/${c.total} pass, ${c.costPerPassedMicroUsd.kind === "known" ? formatUsd(c.costPerPassedMicroUsd.value) : "—"}/pass${delta})`,
+            `      ↳ [${verdictLabel(vd.verdict, "en")}] ${c.description ?? c.name} (${c.passed}/${c.total} pass, ${c.costPerPassedMicroUsd.kind === "known" ? formatUsd(c.costPerPassedMicroUsd.value) : "—"}/pass${delta}${calNote})`,
           );
         }
       }
@@ -131,9 +140,18 @@ export function renderBenchTerminal(result: BenchResult): string {
   );
   for (const c of result.candidates) {
     const v = result.verdicts.find((x) => x.variantName === c.name);
+    const calStr =
+      v?.calibratedMonthly && v.verdict === "IMPROVED"
+        ? ` · prod save ${formatSavingsRangeCompact(v.calibratedMonthly.savingsRangeMicroUsd)}/mo`
+        : "";
     lines.push(
-      `  ${(v?.verdict ?? "—").padEnd(19)} ${c.name} (${c.modelLabel}): ${c.passed}/${c.total} pass · ${c.costPerPassedMicroUsd.kind === "known" ? formatUsd(c.costPerPassedMicroUsd.value) : "—"}/pass`,
+      `  ${(v?.verdict ?? "—").padEnd(19)} ${c.name} (${c.modelLabel}): ${c.passed}/${c.total} pass · ${c.costPerPassedMicroUsd.kind === "known" ? formatUsd(c.costPerPassedMicroUsd.value) : "—"}/pass${calStr}`,
     );
+    const flags = v?.calibratedMonthly?.flags ?? v?.calibrationFlags ?? [];
+    if (flags.length > 0 && v?.verdict !== "REGRESSED") {
+      const skew = v?.calibratedMonthly?.sampleSkewRatio ?? null;
+      lines.push(`                      calibration: ${flags.map((f) => formatCalibrationFlag(f, skew, "en")).join(" · ")}`);
+    }
   }
   return `${lines.join("\n")}\n`;
 }
