@@ -1,0 +1,137 @@
+import { type LedgerAggregation, type PricedLlmEvent, featureKeyOf } from "../core/ledger.js";
+import { type PriceCatalog, normalizeModelId } from "../core/pricing.js";
+import type {
+  BucketBreakdown,
+  CanonicalToolEvent,
+  CodeCallsite,
+  RepoScanResult,
+} from "../core/types.js";
+
+export interface CorrelatedGroup {
+  readonly featureKey: string;
+  readonly callsite?: CodeCallsite;
+  readonly matchConfidence: "exact" | "high" | "medium" | "runtime_only" | "static_only";
+  readonly pricedEvents: PricedLlmEvent[];
+  readonly toolEvents: CanonicalToolEvent[];
+  readonly breakdown?: BucketBreakdown;
+}
+
+export interface DetectorContext {
+  readonly scan: RepoScanResult;
+  readonly ledger: LedgerAggregation;
+  readonly toolEvents: CanonicalToolEvent[];
+  readonly groups: CorrelatedGroup[];
+  readonly catalog: PriceCatalog;
+  readonly windowDays: number;
+}
+
+function callsiteLabel(cs: CodeCallsite): string {
+  if (cs.functionId) return cs.functionId;
+  if (cs.surface) return cs.surface;
+  if (cs.enclosingFunction) return cs.enclosingFunction;
+  return cs.file.replace(/^.*\//, "").replace(/\.[a-z]+$/i, "");
+}
+
+/**
+ * Deterministic 4-level fallback join connecting runtime LLM trace buckets back to source callsites:
+ * 1) Exact `functionId` match
+ * 2) `surface` + normalized `modelId` match
+ * 3) Unique `modelId` match across repository
+ * 4) Unmatched runtime hotspot (`runtime_only`) or uncalled static callsite (`static_only`)
+ */
+export function correlateCodeAndTraces(
+  scan: RepoScanResult,
+  ledger: LedgerAggregation,
+  toolEvents: CanonicalToolEvent[],
+): CorrelatedGroup[] {
+  const byFeatureEvents = new Map<string, PricedLlmEvent[]>();
+  for (const pe of ledger.pricedEvents) {
+    const key = featureKeyOf(pe.event);
+    const list = byFeatureEvents.get(key);
+    if (list) list.push(pe);
+    else byFeatureEvents.set(key, [pe]);
+  }
+
+  const byFeatureTools = new Map<string, CanonicalToolEvent[]>();
+  for (const te of toolEvents) {
+    const key = te.functionId?.trim() || "unattributed";
+    const list = byFeatureTools.get(key);
+    if (list) list.push(te);
+    else byFeatureTools.set(key, [te]);
+  }
+
+  // Index callsites
+  const byFunctionId = new Map<string, CodeCallsite>();
+  const bySurfaceModel = new Map<string, CodeCallsite>();
+  const byModelCount = new Map<string, CodeCallsite[]>();
+
+  for (const cs of scan.callsites) {
+    if (cs.functionId && !byFunctionId.has(cs.functionId)) {
+      byFunctionId.set(cs.functionId, cs);
+    }
+    const normModel = cs.modelId ? normalizeModelId(cs.modelId) : "";
+    if (cs.surface && normModel) {
+      const smKey = `${cs.surface}::${normModel}`;
+      if (!bySurfaceModel.has(smKey)) bySurfaceModel.set(smKey, cs);
+    }
+    if (normModel) {
+      const arr = byModelCount.get(normModel) ?? [];
+      arr.push(cs);
+      byModelCount.set(normModel, arr);
+    }
+  }
+
+  const matchedCallsiteIds = new Set<string>();
+  const groups: CorrelatedGroup[] = [];
+
+  for (const [fKey, events] of byFeatureEvents) {
+    const dominantModel = events[0]?.event.modelId ? normalizeModelId(events[0].event.modelId) : "";
+    const dominantSurface = events[0]?.event.feature ?? "";
+
+    let matched: CodeCallsite | undefined;
+    let confidence: CorrelatedGroup["matchConfidence"] = "runtime_only";
+
+    if (byFunctionId.has(fKey)) {
+      matched = byFunctionId.get(fKey);
+      confidence = "exact";
+    } else if (dominantSurface && dominantModel && bySurfaceModel.has(`${dominantSurface}::${dominantModel}`)) {
+      matched = bySurfaceModel.get(`${dominantSurface}::${dominantModel}`);
+      confidence = "high";
+    } else if (dominantModel && (byModelCount.get(dominantModel)?.length ?? 0) === 1) {
+      matched = byModelCount.get(dominantModel)![0];
+      confidence = "medium";
+    }
+
+    if (matched) matchedCallsiteIds.add(matched.id);
+
+    groups.push({
+      featureKey: fKey,
+      callsite: matched,
+      matchConfidence: confidence,
+      pricedEvents: events,
+      toolEvents: byFeatureTools.get(fKey) ?? [],
+      breakdown: ledger.byFeature[fKey],
+    });
+  }
+
+  // Add remaining static-only callsites
+  for (const cs of scan.callsites) {
+    if (matchedCallsiteIds.has(cs.id)) continue;
+    groups.push({
+      featureKey: callsiteLabel(cs),
+      callsite: cs,
+      matchConfidence: "static_only",
+      pricedEvents: [],
+      toolEvents: [],
+    });
+  }
+
+  return groups;
+}
+
+export function medianNumber(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}

@@ -1,0 +1,416 @@
+export type Value<T> =
+  | { readonly kind: "known"; readonly value: T }
+  | { readonly kind: "unavailable"; readonly reason: string };
+
+export function known<T>(value: T): Value<T> {
+  return { kind: "known", value };
+}
+
+export function unavailable<T>(reason: string): Value<T> {
+  return { kind: "unavailable", reason };
+}
+
+export type CodeLanguage = "ts" | "js" | "py";
+
+export type SdkKind =
+  | "vercel-ai-sdk"
+  | "openai"
+  | "anthropic"
+  | "google-genai"
+  | "litellm"
+  | "langchain"
+  | "pydantic-ai"
+  | "unknown";
+
+export type ModelTier = "flagship" | "mid" | "light" | "unknown";
+
+export interface PromptVolatilityHit {
+  readonly pattern: string;
+  readonly positionRatio: number; // 0.0 = start of prompt, 1.0 = end
+  readonly lineOffset: number;
+  readonly snippet: string;
+}
+
+export interface PromptAnalysis {
+  readonly sourceFile?: string;
+  readonly sourceLine?: number;
+  readonly estimatedBytes: number;
+  readonly estimatedTokens: number;
+  readonly isDynamic: boolean;
+  readonly volatilePrefixHits: PromptVolatilityHit[];
+  readonly hasExplicitCacheControl: boolean;
+  readonly duplicateBlockTokens: number;
+  readonly largeSections: Array<{
+    readonly heading: string;
+    readonly bytes: number;
+    readonly estimatedTokens: number;
+    readonly startLine: number;
+    readonly endLine: number;
+  }>;
+}
+
+export interface CodeCallsite {
+  readonly id: string; // stable "<relPath>:<line>"
+  readonly file: string; // repo-relative posix path
+  readonly line: number;
+  readonly language: CodeLanguage;
+  readonly sdk: SdkKind;
+  readonly operation: string; // e.g. "streamText", "generateText", "chat.completions.create"
+  readonly enclosingFunction?: string;
+  readonly modelId?: string;
+  readonly modelRawExpr?: string;
+  readonly surface?: string;
+  readonly functionId?: string;
+  readonly hasTelemetry: boolean;
+  readonly telemetryStripsMetadata: boolean;
+  readonly hasCacheControl: boolean;
+  readonly cacheTtl?: "5m" | "1h";
+  readonly reasoningEffort?: string; // "low" | "medium" | "high" | "xhigh" | numeric budget
+  readonly thinkingBudgetTokens?: number;
+  readonly maxTokens?: number;
+  readonly hasMaxTokens: boolean;
+  readonly maxSteps?: number;
+  readonly hasStepCap: boolean;
+  readonly maxRetries?: number;
+  readonly insideLoop: boolean;
+  readonly loopKind?: "retry_loop" | "batched_loop" | "item_loop" | "while_loop";
+  readonly boundToolCount: number;
+  readonly boundToolNames: string[];
+  readonly usesDeferredTools: boolean;
+  readonly usesCodeMode: boolean;
+  readonly hasUnboundedToolPayload: boolean;
+  readonly hasSlidingHistorySlice: boolean;
+  readonly hasStructuredOutput: boolean;
+  readonly prompt?: PromptAnalysis;
+  readonly rawSnippet: string;
+}
+
+export type LogSourceKind =
+  | "database_table"
+  | "otel_telemetry"
+  | "langfuse"
+  | "posthog"
+  | "helicone_portkey"
+  | "ai_gateway"
+  | "local_file";
+
+export interface LogSourceCandidate {
+  readonly id: string;
+  readonly kind: LogSourceKind;
+  readonly name: string;
+  readonly file: string;
+  readonly line?: number;
+  readonly confidence: "high" | "medium";
+  readonly requiresPermission: boolean;
+  readonly detectedColumns: string[];
+  readonly exportRecipe: string;
+  readonly notes: string;
+}
+
+export interface RepoScanResult {
+  readonly schemaVersion: "trimto.scan.v1";
+  readonly scannedAt: string;
+  readonly projectPath: string;
+  readonly filesScanned: number;
+  readonly languageCounts: Record<CodeLanguage, number>;
+  readonly pythonScannerMode: "ast" | "fallback" | "skipped";
+  readonly callsites: CodeCallsite[];
+  readonly logSources: LogSourceCandidate[];
+  readonly toolHandlersWithUnboundedOutput: Array<{
+    readonly file: string;
+    readonly line: number;
+    readonly toolName: string;
+    readonly reason: string;
+  }>;
+  readonly elapsedMs: number;
+}
+
+export type LlmCallStatus = "ok" | "error" | "timeout" | "length_limit" | "content_filter";
+
+export interface CanonicalLlmEvent {
+  readonly eventId: string;
+  readonly timestampMs: number;
+  readonly traceId?: string;
+  readonly sessionId?: string;
+  readonly stepIndex?: number;
+  readonly feature?: string;
+  readonly functionId?: string;
+  readonly provider?: string;
+  readonly modelId: string;
+  readonly inputTokens: number; // Always normalized to DISJOINT uncached input tokens internally
+  readonly totalInputTokens: number; // uncached + cacheRead + cacheWrite
+  readonly cacheReadTokens: number;
+  readonly cacheWriteShortTokens: number;
+  readonly cacheWriteLongTokens: number;
+  readonly outputTokens: number;
+  readonly reasoningTokens: number;
+  readonly durationMs?: number;
+  readonly status: LlmCallStatus;
+  readonly errorCode?: string;
+  readonly reportedCostUsd?: number;
+  readonly toolCallNames?: string[];
+  readonly serviceTier?: "standard" | "priority" | "batch" | "flex";
+  readonly serverToolCalls?: number;
+}
+
+export interface CanonicalToolEvent {
+  readonly timestampMs: number;
+  readonly traceId?: string;
+  readonly functionId?: string;
+  readonly toolName: string;
+  readonly durationMs?: number;
+  readonly outputBytes?: number;
+  readonly status: "ok" | "error";
+}
+
+export interface TraceLoadResult {
+  readonly format: "jsonl" | "csv" | "otel" | "langfuse" | "posthog" | "helicone";
+  readonly sourcePath: string;
+  readonly llmEvents: CanonicalLlmEvent[];
+  readonly toolEvents: CanonicalToolEvent[];
+  readonly skippedRows: number;
+  readonly windowStartMs?: number;
+  readonly windowEndMs?: number;
+  readonly windowDays: number;
+}
+
+export interface TokenTotals {
+  readonly uncachedInput: number;
+  readonly cacheRead: number;
+  readonly cacheWriteShort: number;
+  readonly cacheWriteLong: number;
+  readonly output: number;
+  readonly reasoning: number;
+}
+
+export interface CostBucketsMicroUsd {
+  readonly uncachedInput: number;
+  readonly cacheRead: number;
+  readonly cacheWriteShort: number;
+  readonly cacheWriteLong: number;
+  readonly output: number;
+  readonly longContextSurcharge: number;
+  readonly tierSurcharge: number;
+  readonly serverTool: number;
+}
+
+export interface BucketBreakdown {
+  readonly calls: number;
+  readonly traces: number;
+  readonly tokens: TokenTotals;
+  readonly costMicroUsd: Value<number>;
+  readonly costBucketsMicroUsd: CostBucketsMicroUsd;
+  readonly unpricedModels: string[];
+  readonly errorCalls: number;
+  readonly avgDurationMs?: number;
+}
+
+export interface OutlierRunSummary {
+  readonly traceId: string;
+  readonly feature: string;
+  readonly functionId?: string;
+  readonly modelId: string;
+  readonly startedAtMs: number;
+  readonly steps: number;
+  readonly peakInputTokens: number;
+  readonly totalTokens: number;
+  readonly costMicroUsd: Value<number>;
+  readonly shareOfFeatureCost: number;
+  readonly flags: string[];
+}
+
+export interface CallsiteJoin {
+  readonly callsite?: CodeCallsite;
+  readonly featureKey: string;
+  readonly functionId?: string;
+  readonly matchConfidence: "exact" | "high" | "medium" | "runtime_only" | "static_only";
+  readonly events: CanonicalLlmEvent[];
+  readonly toolEvents: CanonicalToolEvent[];
+  readonly breakdown?: BucketBreakdown;
+}
+
+export type FindingCategory =
+  | "D1_CACHE"
+  | "D2_LOOPS_CONTEXT"
+  | "D3_TOOLS_PROMPTS"
+  | "D4_MODEL_REASONING"
+  | "D5_RETRIES_BATCHING"
+  | "D6_CLIFFS_TIERS"
+  | "D7_OBSERVABILITY";
+
+export interface FindingCodeRef {
+  readonly file: string;
+  readonly line: number;
+  readonly symbol?: string;
+}
+
+export interface Finding {
+  readonly id: string;
+  readonly rootKey: string; // Groups same root cause across features/callsites
+  readonly category: FindingCategory;
+  readonly severity: "high" | "medium" | "low";
+  readonly featureKey: string; // Business feature / functionId / file stem
+  readonly title: string;
+  readonly currentSpendMicroUsd: Value<number>;
+  readonly estimatedSavings: {
+    readonly microUsdRange: Value<[number, number]>;
+    readonly tokensRange: Value<[number, number]>;
+    readonly confidence: "high" | "medium" | "low";
+    readonly requiresBenchVerification: boolean;
+    readonly formula: string;
+  };
+  readonly codeRefs: FindingCodeRef[];
+  readonly traceEvidenceRefs: string[];
+  readonly totalMatches?: number;
+  readonly remediation: {
+    readonly summary: string;
+    readonly steps: string[];
+    readonly codeHint?: string;
+    readonly benchHint?: string;
+  };
+  readonly metrics?: Record<string, number | string | boolean>;
+}
+
+export interface AuditReport {
+  readonly schemaVersion: "trimto.audit.v2";
+  readonly generatedAt: string;
+  readonly projectPath: string;
+  readonly mode: "full" | "static_only";
+  readonly windowDays: number;
+  readonly traceSource?: {
+    readonly path: string;
+    readonly format: TraceLoadResult["format"];
+    readonly eventsLoaded: number;
+    readonly toolEventsLoaded: number;
+    readonly skippedRows: number;
+  };
+  readonly scan: RepoScanResult;
+  readonly overall: BucketBreakdown;
+  readonly byFeature: Record<string, BucketBreakdown>;
+  readonly byModel: Record<string, BucketBreakdown>;
+  readonly outlierRuns: OutlierRunSummary[];
+  readonly findings: Finding[];
+  /** Optional completed Replay A/B verification runs merged into this unified report. */
+  readonly verifications?: BenchResult[];
+}
+
+// ── Replay A/B Benchmark Types (M2) ──
+
+export type BenchVerdictKind =
+  | "IMPROVED"
+  | "NEUTRAL_OR_TRADEOFF"
+  | "REGRESSED"
+  | "INCOMPLETE";
+
+export interface BenchAssertion {
+  readonly kind:
+    | "contains"
+    | "not_contains"
+    | "regex"
+    | "exact"
+    | "json_valid"
+    | "json_schema"
+    | "tool_called"
+    | "tool_not_called"
+    | "max_output_tokens"
+    | "custom_command";
+  readonly value?: string | number;
+  readonly schema?: Record<string, unknown>;
+  readonly command?: string;
+}
+
+export interface BenchCase {
+  readonly id: string;
+  readonly critical?: boolean;
+  readonly input: unknown;
+  readonly assertions: BenchAssertion[];
+}
+
+export interface BenchVariantConfig {
+  readonly name: string;
+  readonly description?: string;
+  readonly adapter: "command" | "replay";
+  readonly command?: string; // Runs command with input JSON on stdin, expects JSON output on stdout
+  readonly env?: Record<string, string>;
+  readonly cwd?: string;
+  readonly provider?: "openai" | "anthropic" | "google";
+  readonly model?: string;
+  readonly systemPrompt?: string;
+  readonly systemPromptFile?: string;
+  readonly reasoningEffort?: string;
+  readonly maxOutputTokens?: number;
+  readonly cacheControl?: boolean;
+}
+
+export interface BenchConfig {
+  readonly schemaVersion?: string;
+  readonly feature: string;
+  readonly functionId?: string;
+  readonly targetRootKey?: string;
+  readonly title?: string;
+  readonly monthlyCalls?: number;
+  readonly budgetUsd: number;
+  readonly timeoutSec?: number;
+  readonly baseline: BenchVariantConfig;
+  readonly candidates: BenchVariantConfig[];
+  readonly casesFile?: string;
+  readonly cases?: BenchCase[];
+}
+
+export interface BenchCaseOutcome {
+  readonly caseId: string;
+  readonly critical: boolean;
+  readonly passed: boolean;
+  readonly failedAssertions: string[];
+  readonly durationMs: number;
+  readonly tokens: TokenTotals;
+  readonly costMicroUsd: Value<number>;
+  readonly error?: string;
+  readonly outputPreview?: string;
+}
+
+export interface BenchVariantSummary {
+  readonly name: string;
+  readonly description?: string;
+  readonly modelLabel: string;
+  readonly passed: number;
+  readonly total: number;
+  readonly passRate: number;
+  readonly criticalPassed: number;
+  readonly criticalTotal: number;
+  readonly totalTokens: number;
+  readonly totalCostMicroUsd: Value<number>;
+  readonly costPerPassedMicroUsd: Value<number>;
+  readonly p50Ms: number;
+  readonly p95Ms: number;
+  readonly outcomes: BenchCaseOutcome[];
+}
+
+export interface BenchVariantVerdict {
+  readonly variantName: string;
+  readonly verdict: BenchVerdictKind;
+  readonly reasons: string[];
+  readonly passDelta: number;
+  readonly costPerPassedDeltaPct: number | null;
+  readonly projectedMonthlyBaselineMicroUsd: Value<number>;
+  readonly projectedMonthlyCandidateMicroUsd: Value<number>;
+  readonly projectedMonthlySavingsMicroUsd: Value<number>;
+}
+
+export interface BenchResult {
+  readonly schemaVersion: "trimto.bench.v2";
+  readonly runId: string;
+  readonly generatedAt: string;
+  readonly projectPath: string;
+  readonly feature: string;
+  readonly functionId?: string;
+  readonly targetRootKey?: string;
+  readonly title?: string;
+  readonly monthlyCalls?: number;
+  readonly budgetUsd: number;
+  readonly budgetTripped: boolean;
+  readonly totalSpendMicroUsd: number;
+  readonly baseline: BenchVariantSummary;
+  readonly candidates: BenchVariantSummary[];
+  readonly verdicts: BenchVariantVerdict[];
+}

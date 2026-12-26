@@ -1,37 +1,36 @@
 {
   "name": "trimto",
-  "version": "0.1.0-alpha.1",
-  "private": true,
-  "description": "Local evidence for auditing AI coding agents",
+  "version": "0.1.0",
+  "description": "Local-first LLM cost diagnosis and cost-vs-quality replay verification for production AI engineering codebases (TypeScript & Python), with MCP & skills for Claude Code, Codex CLI, and agy.",
+  "license": "Apache-2.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "bin": {
-    "trimto": "dist/src/cli.js"
+    "trimto": "./dist/src/cli/index.js"
+  },
+  "exports": {
+    ".": "./dist/src/index.js"
   },
   "files": [
-    "dist/",
-    "examples/local-ollama.sh",
-    "PILOT.md",
-    "examples/local-tasks.json"
+    "dist/src",
+    "dist/scripts",
+    "LICENSE",
+    "README.md",
+    "README.zh-CN.md"
   ],
-  "engines": {
-    "node": ">=22.18"
-  },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "prepack": "npm run build",
-    "dev": "node src/cli.ts",
-    "test": "npm run build && tsc -p rule-kit && node --test test/*.test.mjs && npm --prefix rule-kit test",
-    "demo": "npm run build && node test/demo.mjs"
+    "build": "tsc -p tsconfig.json && node scripts/copy-data.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --no-warnings --test dist/test/*.test.js",
+    "demo": "npm run build && node dist/src/cli/index.js demo"
   },
   "dependencies": {
-    "@lezer/markdown": "1.8.3",
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "commander": "14.0.3",
-    "zod": "4.6.7"
+    "typescript": "^5.8.3",
+    "yaml": "^2.7.1"
   },
   "devDependencies": {
-    "@types/node": "22.20.8",
-    "typescript": "5.9.3"
-  },
-  "bundleDependencies": true
+    "@types/node": "^22.15.3"
+  }
 }

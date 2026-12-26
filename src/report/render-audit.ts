@@ -1,0 +1,1836 @@
+import { homedir } from "node:os";
+import { totalTokensOf } from "../core/ledger.js";
+import { formatUsd, formatUsdCompact } from "../core/pricing.js";
+import type {
+  AuditReport,
+  BenchResult,
+  BenchVariantSummary,
+  BenchVariantVerdict,
+  BucketBreakdown,
+  Finding,
+  TokenTotals,
+  Value,
+} from "../core/types.js";
+import {
+  type GroupedRootCause,
+  type ReportLang,
+  getRootCauseCopy,
+  groupFindingsByRootCause,
+  localizeFindingTitle,
+  splitEvidenceRef,
+} from "./explain.js";
+import {
+  type RankedCandidate,
+  buildDecisionSummaryLine,
+  localizeReason,
+  rankCandidates,
+  verdictLabel,
+} from "./render-bench.js";
+
+const HOME = homedir();
+
+export interface RenderAuditOptions {
+  readonly lang?: ReportLang;
+  readonly share?: boolean;
+  readonly elapsedMs?: number;
+}
+
+function fmtTok(n: number): string {
+  const abs = Math.abs(n);
+  const sign = n < 0 ? "-" : "";
+  if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}k`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+function cacheHitPct(t: TokenTotals): string {
+  const denom = t.uncachedInput + t.cacheRead + t.cacheWriteShort + t.cacheWriteLong;
+  if (denom <= 0) return "—";
+  return `${((t.cacheRead / denom) * 100).toFixed(1)}%`;
+}
+
+function fmtSpendVal(v: Value<number>, partial = false): string {
+  if (v.kind === "unavailable") {
+    return v.reason.startsWith("unpriced") ? "unpriced" : "—";
+  }
+  return partial ? `${formatUsd(v.value)}*` : formatUsd(v.value);
+}
+
+function fmtSpendCompactVal(v: Value<number>): string {
+  if (v.kind === "unavailable") return "—";
+  return formatUsdCompact(v.value);
+}
+
+function fmtSpendCompactNum(n: number | null): string {
+  if (n === null) return "—";
+  return formatUsdCompact(n);
+}
+
+function fmtRangeTuple(r: [number, number] | null): string {
+  if (!r) return "—";
+  if (r[0] === r[1]) return formatUsdCompact(r[0]);
+  return `${formatUsdCompact(r[0])}–${formatUsdCompact(r[1])}`;
+}
+
+function fmtRangeVal(v: Value<[number, number]>): string {
+  if (v.kind === "unavailable") return "—";
+  return fmtRangeTuple(v.value);
+}
+
+function calcAfterFixTuple(
+  spendMicroUsd: number | null,
+  sav: [number, number] | null,
+): [number, number] | null {
+  if (spendMicroUsd === null || sav === null) return null;
+  return [Math.max(0, spendMicroUsd - sav[1]), Math.max(0, spendMicroUsd - sav[0])];
+}
+
+function fmtAfterFixFromValues(
+  spend: Value<number>,
+  sav: Value<[number, number]>,
+): string {
+  if (spend.kind !== "known" || sav.kind !== "known") return "—";
+  return fmtRangeTuple(calcAfterFixTuple(spend.value, sav.value));
+}
+
+function displayProject(projectPath: string): string {
+  if (projectPath === "<project>") return "<project>";
+  if (HOME && projectPath.startsWith(HOME)) return `~${projectPath.slice(HOME.length)}`;
+  return projectPath;
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function formatBreakableCode(s: string): string {
+  return escapeHtml(s).replace(/([/_.,-])/g, "$1<wbr>");
+}
+
+function formatFileLocHtml(loc: string): string {
+  const slashIdx = loc.lastIndexOf("/");
+  if (slashIdx < 0) {
+    return `<span class="path-file">${escapeHtml(loc)}</span>`;
+  }
+  const dir = loc.slice(0, slashIdx + 1);
+  const file = loc.slice(slashIdx + 1);
+  return `<span class="path-dir">${escapeHtml(dir).replaceAll("/", "/<wbr>")}</span><span class="path-file">${escapeHtml(file)}</span>`;
+}
+
+function renderInlineHtml(s: string): string {
+  return escapeHtml(s)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+function escapeMd(s: string): string {
+  return s.replaceAll("|", "\\|").replaceAll("\n", " ");
+}
+
+function collectUniqueSteps(findings: Finding[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const f of findings) {
+    for (const s of f.remediation.steps) {
+      const t = s.trim();
+      const key = t.toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(t);
+      if (out.length >= 4) return out;
+    }
+  }
+  return out;
+}
+
+interface CostBucketRow {
+  label: string;
+  microUsd: number;
+  pct: number;
+  color: string;
+}
+
+function buildCostBuckets(overall: BucketBreakdown, lang: ReportLang): CostBucketRow[] {
+  const zh = lang === "zh";
+  const total = overall.costMicroUsd.kind === "known" ? overall.costMicroUsd.value : 0;
+  const cb = overall.costBucketsMicroUsd;
+  const raw = [
+    { label: zh ? "缓存读取 (Cache Read)" : "Cache Read", microUsd: cb.cacheRead, color: "#2563eb" },
+    { label: zh ? "未命中输入 (Uncached Input)" : "Uncached Input", microUsd: cb.uncachedInput, color: "#0891b2" },
+    { label: zh ? "输出与思考 (Output)" : "Output & Reasoning", microUsd: cb.output, color: "#7c3aed" },
+    { label: zh ? "缓存写入 1h TTL" : "Cache Write (1h TTL)", microUsd: cb.cacheWriteLong, color: "#d97706" },
+    { label: zh ? "缓存写入 5m TTL" : "Cache Write (5m TTL)", microUsd: cb.cacheWriteShort, color: "#eab308" },
+    { label: zh ? "长上下文附加费" : "Long-Context Cliff", microUsd: cb.longContextSurcharge, color: "#dc2626" },
+    { label: zh ? "优先通道附加费" : "Priority Tier", microUsd: cb.tierSurcharge, color: "#db2777" },
+    { label: zh ? "服务端工具费" : "Server Tools", microUsd: cb.serverTool, color: "#059669" },
+  ];
+  return raw
+    .filter((b) => b.microUsd > 0)
+    .sort((a, b) => b.microUsd - a.microUsd)
+    .map((b) => ({ ...b, pct: total > 0 ? (b.microUsd / total) * 100 : 0 }));
+}
+
+function scopePreview(features: string[]): string {
+  if (features.length <= 3) return features.join(", ");
+  return `${features.slice(0, 2).join(", ")} +${features.length - 2}`;
+}
+
+function groupHitCount(g: GroupedRootCause, isFull: boolean): number {
+  const hasTraceMoney = g.findings.some((f) => f.currentSpendMicroUsd.kind === "known");
+  if (isFull && hasTraceMoney) return g.findings.length;
+  return g.findings.reduce((sum, f) => {
+    if (f.totalMatches !== undefined && f.totalMatches > 0) return sum + f.totalMatches;
+    return sum + Math.max(1, f.codeRefs.length);
+  }, 0);
+}
+
+type GroupVerifyStatus = "verified_ship" | "verified_blocked" | "verified_tradeoff" | "unverified" | "no_replay";
+
+interface BoundVerificationSummary {
+  readonly status: GroupVerifyStatus;
+  readonly benches: BenchResult[];
+  readonly approved: Array<{ bench: BenchResult; rc: RankedCandidate }>;
+  readonly rejected: Array<{ bench: BenchResult; rc: RankedCandidate }>;
+  readonly tradeoffs: Array<{ bench: BenchResult; rc: RankedCandidate }>;
+}
+
+function bindVerifications(
+  allMajor: GroupedRootCause[],
+  verifications: readonly BenchResult[],
+): {
+  byRef: Map<string, BoundVerificationSummary>;
+  unattached: BenchResult[];
+} {
+  const bucketMap = new Map<string, BenchResult[]>();
+  for (const g of allMajor) bucketMap.set(g.refNum, []);
+  const unattached: BenchResult[] = [];
+
+  for (const v of verifications) {
+    let target = v.targetRootKey
+      ? allMajor.find((g) => g.rootKey === v.targetRootKey)
+      : undefined;
+    if (!target && !v.targetRootKey) {
+      target = allMajor.find(
+        (g) =>
+          g.features.includes(v.feature) &&
+          (g.rootKey === "flagship_model_overprovisioning" || g.rootKey === "excessive_reasoning_budget"),
+      );
+    }
+    if (target) {
+      bucketMap.get(target.refNum)!.push(v);
+    } else {
+      unattached.push(v);
+    }
+  }
+
+  const byRef = new Map<string, BoundVerificationSummary>();
+  for (const g of allMajor) {
+    const benches = bucketMap.get(g.refNum) ?? [];
+    const approved: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
+    const rejected: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
+    const tradeoffs: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
+    for (const bench of benches) {
+      for (const rc of rankCandidates(bench)) {
+        if (rc.verdict.verdict === "IMPROVED") approved.push({ bench, rc });
+        else if (rc.verdict.verdict === "REGRESSED") rejected.push({ bench, rc });
+        else tradeoffs.push({ bench, rc });
+      }
+    }
+    approved.sort((a, b) => (a.rc.verdict.costPerPassedDeltaPct ?? 0) - (b.rc.verdict.costPerPassedDeltaPct ?? 0));
+
+    let status: GroupVerifyStatus;
+    if (benches.length > 0) {
+      if (approved.length > 0) status = "verified_ship";
+      else if (tradeoffs.length > 0) status = "verified_tradeoff";
+      else status = "verified_blocked";
+    } else {
+      status = g.verificationGate === "replay_required" ? "unverified" : "no_replay";
+    }
+    byRef.set(g.refNum, { status, benches, approved, rejected, tradeoffs });
+  }
+  return { byRef, unattached };
+}
+
+function statusLabel(status: GroupVerifyStatus, lang: ReportLang): string {
+  const zh = lang === "zh";
+  switch (status) {
+    case "verified_ship":
+      return zh ? "已实测 · 可行" : "VERIFIED · SHIP";
+    case "verified_blocked":
+      return zh ? "已实测 · 拦截" : "VERIFIED · BLOCKED";
+    case "verified_tradeoff":
+      return zh ? "已实测 · 权衡" : "VERIFIED · TRADEOFF";
+    case "unverified":
+      return zh ? "待实测" : "UNVERIFIED";
+    case "no_replay":
+      return zh ? "无需回放" : "NO REPLAY";
+  }
+}
+
+function statusBadgeHtml(status: GroupVerifyStatus, lang: ReportLang): string {
+  const cls =
+    status === "verified_ship"
+      ? "b-go"
+      : status === "verified_blocked"
+        ? "b-high"
+        : status === "verified_tradeoff"
+          ? "b-med"
+          : status === "unverified"
+            ? "b-verify"
+            : "b-infra";
+  return `<span class="badge ${cls}">${statusLabel(status, lang)}</span>`;
+}
+
+function variantDisplayName(s: BenchVariantSummary): string {
+  return s.description ? s.description : s.name;
+}
+
+function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportLang): {
+  text: string;
+  measuredTag: string;
+  kind: "go" | "no" | "warn" | "none";
+} {
+  const zh = lang === "zh";
+  if (bound.benches.length === 0) return { text: "", measuredTag: "", kind: "none" };
+
+  if (bound.approved.length > 0) {
+    const best = bound.approved[0];
+    const s = best.rc.summary;
+    const vd = best.rc.verdict;
+    const pctStr =
+      vd.costPerPassedDeltaPct !== null
+        ? `${vd.costPerPassedDeltaPct.toFixed(1)}%`
+        : "";
+    const extraApproved =
+      bound.approved.length > 1
+        ? zh
+          ? `（共 ${bound.approved.length} 项可行）`
+          : ` (${bound.approved.length} approved)`
+        : "";
+    const rejPart =
+      bound.rejected.length > 0
+        ? zh
+          ? `；另 ${bound.rejected.length} 项已拦截`
+          : `; ${bound.rejected.length} rejected`
+        : "";
+    const featPrefix = bound.benches.length > 1 ? `${best.bench.feature}: ` : "";
+    const text = zh
+      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}）${extraApproved}${rejPart}`
+      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal})${extraApproved}${rejPart}`;
+    return {
+      text,
+      measuredTag: pctStr || (zh ? "可行" : "pass"),
+      kind: "go",
+    };
+  }
+
+  if (bound.tradeoffs.length > 0) {
+    const top = bound.tradeoffs[0];
+    const s = top.rc.summary;
+    const text = zh
+      ? `实测待权衡：${variantDisplayName(s)}（${s.passed}/${s.total} 通过，${top.rc.verdict.reasons.map((r) => localizeReason(r, lang)).join("；")}）`
+      : `Tradeoff: ${variantDisplayName(s)} (${s.passed}/${s.total} pass; ${top.rc.verdict.reasons.join("; ")})`;
+    return { text, measuredTag: zh ? "待权衡" : "tradeoff", kind: "warn" };
+  }
+
+  const firstRej = bound.rejected[0];
+  const why = firstRej
+    ? firstRej.rc.verdict.reasons.map((r) => localizeReason(r, lang)).join("；")
+    : "";
+  const text = zh
+    ? `实测拦截（${bound.rejected.length} 个候选均未通过）：${why}`
+    : `Blocked (${bound.rejected.length} candidate(s) rejected): ${why}`;
+  return { text, measuredTag: zh ? "拦截" : "blocked", kind: "no" };
+}
+
+function conciseBenchReason(rc: RankedCandidate, baseline: BenchVariantSummary, lang: ReportLang): string {
+  const zh = lang === "zh";
+  const { summary: s, verdict: vd } = rc;
+  if (vd.verdict === "IMPROVED") {
+    const latDelta = baseline.p50Ms > 0 ? Math.round(((s.p50Ms - baseline.p50Ms) / baseline.p50Ms) * 100) : 0;
+    const latPart =
+      latDelta <= -10
+        ? zh
+          ? `，p50 快 ${Math.abs(latDelta)}%`
+          : `, p50 ${latDelta}%`
+        : "";
+    return zh
+      ? `通过率达标（核心 ${s.criticalPassed}/${s.criticalTotal}）${latPart}`
+      : `Pass held (crit ${s.criticalPassed}/${s.criticalTotal})${latPart}`;
+  }
+  return vd.reasons.map((r) => localizeReason(r, lang)).join(zh ? "；" : "; ");
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 1. Markdown Renderer (EN & ZH)
+// ═════════════════════════════════════════════════════════════════════════════
+
+export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOptions = {}): string {
+  const lang: ReportLang = opts.lang ?? "en";
+  const zh = lang === "zh";
+  const wDays = report.windowDays;
+  const proj = displayProject(report.projectPath);
+  const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
+  const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
+  const verifications = report.verifications ?? [];
+  const { byRef, unattached } = bindVerifications(allMajor, verifications);
+  const hasAnyVerified = verifications.length > 0;
+  const lines: string[] = [];
+
+  lines.push(
+    hasAnyVerified
+      ? zh
+        ? `# TrimTo AI 工程成本诊断与实测验收报告 — \`${proj}\``
+        : `# TrimTo AI Engineering Cost Audit & Verification Report — \`${proj}\``
+      : zh
+        ? `# TrimTo AI 工程成本诊断报告 — \`${proj}\``
+        : `# TrimTo AI Engineering Cost Report — \`${proj}\``,
+  );
+  lines.push("");
+  lines.push(
+    report.mode === "full"
+      ? `> **${zh ? "周期" : "Window"}**: ${wDays}d · **${zh ? "LLM 调用点" : "Callsites"}**: ${report.scan.callsites.length} · **${zh ? "运行事件" : "Trace Events"}**: ${report.traceSource?.eventsLoaded.toLocaleString("en-US") ?? 0} · **${zh ? "生成" : "Generated"}**: ${report.generatedAt.slice(0, 19).replace("T", " ")} UTC`
+      : `> **${zh ? "模式" : "Mode"}**: ${zh ? "静态源码扫描（未接入运行日志）" : "Static Code Scan (No Runtime Traces)"} · **${zh ? "扫描文件" : "Files"}**: ${report.scan.filesScanned} · **${zh ? "LLM 调用点" : "Callsites"}**: ${report.scan.callsites.length}`,
+  );
+  lines.push("");
+
+  // Section 1
+  lines.push(
+    report.mode === "full"
+      ? zh
+        ? "## 1. 账单总览"
+        : "## 1. Spend Overview"
+      : zh
+        ? "## 1. 扫描总览"
+        : "## 1. Scan Overview",
+  );
+  lines.push("");
+
+  if (report.mode === "full") {
+    const daily = totalCost > 0 && wDays > 0 ? formatUsd(Math.round(totalCost / wDays)) : "—";
+    lines.push(
+      `- **${zh ? `估算花费 (${wDays}d)` : `Est. Spend (${wDays}d)`}**: **${fmtSpendVal(report.overall.costMicroUsd, report.overall.unpricedModels.length > 0)}** (~${daily}/${zh ? "天" : "day"})`,
+    );
+    lines.push(
+      `- **Tokens**: **${fmtTok(totalTokensOf(report.overall.tokens))}** · ${zh ? "缓存命中率" : "Cache hit"} **${cacheHitPct(report.overall.tokens)}**`,
+    );
+    lines.push(
+      `- **${zh ? "规模" : "Volume"}**: **${report.overall.calls.toLocaleString("en-US")}** ${zh ? "次调用" : "calls"} · **${report.overall.traces.toLocaleString("en-US")}** ${zh ? "条运行" : "runs"} · **${report.scan.callsites.length}** ${zh ? "个代码调用点" : "code callsites"}`,
+    );
+    lines.push("");
+
+    lines.push(zh ? "### 1.1 按业务模块拆分" : "### 1.1 By Feature / Workflow");
+    lines.push("");
+    lines.push(
+      zh
+        ? "| 业务模块 / functionId | 调用数 | 运行数 | 缓存% | Input | Cache Read | Output | 估算花费 | 占比 |"
+        : "| Feature / functionId | Calls | Runs | Cache% | Input | Cache Read | Output | Est. Cost | Share |",
+    );
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    const feats = Object.entries(report.byFeature).sort((a, b) => {
+      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+      return cb - ca;
+    });
+    for (const [fKey, b] of feats) {
+      const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+      const sh = totalCost > 0 ? `${((c / totalCost) * 100).toFixed(1)}%` : "—";
+      lines.push(
+        `| \`${escapeMd(fKey)}\` | ${b.calls.toLocaleString("en-US")} | ${b.traces.toLocaleString("en-US")} | ${cacheHitPct(b.tokens)} | ${fmtTok(b.tokens.uncachedInput)} | ${fmtTok(b.tokens.cacheRead)} | ${fmtTok(b.tokens.output)} | **${fmtSpendVal(b.costMicroUsd, b.unpricedModels.length > 0)}** | ${sh} |`,
+      );
+    }
+    lines.push("");
+
+    lines.push(zh ? "### 1.2 按模型拆分" : "### 1.2 By Model");
+    lines.push("");
+    lines.push(
+      zh
+        ? "| 模型 | 调用数 | Tokens | 缓存% | Input | Cache Read | Output | 估算花费 | 占比 |"
+        : "| Model | Calls | Tokens | Cache% | Input | Cache Read | Output | Est. Cost | Share |",
+    );
+    lines.push("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    const models = Object.entries(report.byModel).sort((a, b) => {
+      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+      return cb - ca;
+    });
+    for (const [m, b] of models) {
+      const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+      const sh = totalCost > 0 && b.costMicroUsd.kind === "known" ? `${((c / totalCost) * 100).toFixed(1)}%` : "—";
+      lines.push(
+        `| \`${escapeMd(m)}\` | ${b.calls.toLocaleString("en-US")} | ${fmtTok(totalTokensOf(b.tokens))} | ${cacheHitPct(b.tokens)} | ${fmtTok(b.tokens.uncachedInput)} | ${fmtTok(b.tokens.cacheRead)} | ${fmtTok(b.tokens.output)} | ${fmtSpendVal(b.costMicroUsd)} | ${sh} |`,
+      );
+    }
+    lines.push("");
+  } else {
+    lines.push(
+      zh
+        ? `当前为静态扫描模式，共识别 **${report.scan.callsites.length}** 个 LLM 调用点与 **${report.scan.logSources.length}** 个可用日志/埋点源。接入运行日志后即可算出真实花费与可省金额。`
+        : `Static scan discovered **${report.scan.callsites.length}** LLM callsite(s) and **${report.scan.logSources.length}** telemetry/log source(s). Supply \`--traces <file>\` for dollar-attributed spend & savings.`,
+    );
+    lines.push("");
+  }
+
+  // Section 2 — ONE unified table with in-place verification status
+  lines.push(zh ? "## 2. 全部优化项与验证结论" : "## 2. Optimization Summary");
+  lines.push("");
+
+  if (allMajor.length > 0 || minorDirect.length > 0) {
+    lines.push(
+      zh
+        ? `| 编号 | 验证状态 | 根因与实测方案 | 涉及模块 | ${wDays}天花费 | 优化后预计 | 理论可省 | 回放实测 |`
+        : `| Ref | Status | Root Cause & Verification | Scope | ${wDays}d Spend | After Fix | Est. Savings | Bench Delta |`,
+    );
+    lines.push("|---|---|---|---|---:|---:|---:|---:|");
+    for (const g of allMajor) {
+      const bound = byRef.get(g.refNum)!;
+      const vLine = buildRowVerificationLine(bound, lang);
+      const titleCell = vLine.text ? `**${escapeMd(g.title)}**<br/>${escapeMd(vLine.text)}` : `**${escapeMd(g.title)}**`;
+      const benchCell = vLine.measuredTag || (bound.status === "no_replay" ? (zh ? "无需" : "n/a") : zh ? "待测" : "pending");
+      lines.push(
+        `| ${g.refNum} | ${statusLabel(bound.status, lang)} | ${titleCell} | \`${escapeMd(scopePreview(g.features))}\` | ${fmtSpendCompactNum(g.totalSpendMicroUsd)} | ${fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd))} | **${fmtRangeTuple(g.savingsRangeMicroUsd)}** | ${benchCell} |`,
+      );
+    }
+    if (minorDirect.length > 0) {
+      const mSpend = minorDirect.reduce((s, g) => s + (g.totalSpendMicroUsd ?? 0), 0);
+      const mSav: [number, number] = [
+        minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[0] ?? 0), 0),
+        minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[1] ?? 0), 0),
+      ];
+      lines.push(
+        `| ${zh ? "长尾" : "Minor"} | — | ${zh ? `${minorDirect.length} 项低影响问题（合计 <1%）` : `${minorDirect.length} low-impact items (<1% of spend)`} | — | ${formatUsdCompact(mSpend)} | ${fmtRangeTuple(calcAfterFixTuple(mSpend, mSav))} | ${fmtRangeTuple(mSav)} | — |`,
+      );
+    }
+    lines.push("");
+  }
+
+  // Section 3
+  lines.push(zh ? "## 3. 根因与实测详单" : "## 3. Root-Cause & Verification Deep Dive");
+  lines.push("");
+
+  for (const g of allMajor) {
+    const bound = byRef.get(g.refNum)!;
+    const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
+    const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
+    const savStr = fmtRangeTuple(g.savingsRangeMicroUsd);
+    lines.push(`### ${g.refNum} ${g.title}`);
+    lines.push("");
+    lines.push(
+      spendStr === "—"
+        ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)}`
+        : `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}**: ${spendStr} → **${zh ? "优化后预计" : "After Fix"}**: ${afterStr} · **${zh ? "理论可省" : "Est. Savings"}**: **${savStr}**`,
+    );
+    lines.push(`**${zh ? "(1) 问题原因" : "(1) Root Cause"}**: ${g.mechanism}`);
+    lines.push("");
+    lines.push(`**${zh ? "(2) 修复方案与验证要求" : "(2) Proposed Fix & Verification"}**: ${g.actionSummary}`);
+    for (const st of g.steps.length > 0 ? g.steps : collectUniqueSteps(g.findings)) lines.push(`- ${st}`);
+    lines.push(`- **${zh ? "上线前需验证" : "Pre-rollout verification"}**: ${g.verifyNote}`);
+    lines.push("");
+    lines.push(`**${zh ? `(3) 命中明细（${groupHitCount(g, report.mode === "full")} 处）` : `(3) Affected Callsites (${groupHitCount(g, report.mode === "full")})`}**`);
+    lines.push("");
+    lines.push(
+      zh
+        ? `| 业务模块 / 代码位置 | 检出情况 | 典型样本（Top 3） | ${wDays}天花费 | 优化后 | 理论可省 |`
+        : `| Feature / Callsite | Observed Pattern | Top Examples | ${wDays}d Spend | After Fix | Est. Savings |`,
+    );
+    lines.push("|---|---|---|---:|---:|---:|");
+    for (const f of g.findings) {
+      const loc = f.codeRefs[0] ? `\`${f.codeRefs[0].file}:${f.codeRefs[0].line}\`` : "";
+      const scope = loc ? `\`${escapeMd(f.featureKey)}\`<br/>${loc}` : `\`${escapeMd(f.featureKey)}\``;
+      const ev = f.traceEvidenceRefs.slice(0, 3).map((r) => `\`${escapeMd(r)}\``).join("<br/>") || "—";
+      lines.push(
+        `| ${scope} | ${escapeMd(localizeFindingTitle(f, lang))} | ${ev} | ${fmtSpendCompactVal(f.currentSpendMicroUsd)} | ${fmtAfterFixFromValues(f.currentSpendMicroUsd, f.estimatedSavings.microUsdRange)} | ${fmtRangeVal(f.estimatedSavings.microUsdRange)} |`,
+      );
+    }
+    lines.push("");
+
+    if (bound.benches.length > 0) {
+      lines.push(`**${zh ? "(4) 实测回放验收（trimto bench）" : "(4) Replay Verification Results (trimto bench)"}**`);
+      lines.push("");
+      for (const v of bound.benches) {
+        lines.push(`- **${v.title ?? v.feature}** (Run \`${v.runId}\`, ${v.baseline.total} ${zh ? "条用例" : "cases"}, ${formatUsd(v.totalSpendMicroUsd)} ${zh ? "实测开销" : "bench spend"}):`);
+        for (const rc of rankCandidates(v)) {
+          lines.push(`  - **[${verdictLabel(rc.verdict.verdict, lang)}] ${variantDisplayName(rc.summary)}** (\`${rc.summary.name}\` · \`${rc.summary.modelLabel}\`): ${buildDecisionSummaryLine(rc, v.baseline, lang)}`);
+        }
+      }
+      lines.push("");
+    }
+  }
+
+  if (unattached.length > 0) {
+    lines.push(zh ? "### 附加回放实验（诊断清单外）" : "### Additional Replay Experiments");
+    lines.push("");
+    for (const v of unattached) {
+      lines.push(`- **${v.title ?? v.feature}** (Run \`${v.runId}\`):`);
+      for (const rc of rankCandidates(v)) {
+        lines.push(`  - **[${verdictLabel(rc.verdict.verdict, lang)}] ${variantDisplayName(rc.summary)}**: ${buildDecisionSummaryLine(rc, v.baseline, lang)}`);
+      }
+    }
+    lines.push("");
+  }
+
+  // Section 4
+  lines.push(zh ? "## 4. 辅助明细" : "## 4. Reference");
+  lines.push("");
+  let mdS4 = 0;
+
+  if (report.outlierRuns.length > 0) {
+    lines.push(zh ? `### 4.${++mdS4} 高耗异常运行 Top 10` : `### 4.${++mdS4} Top Outlier Runs`);
+    lines.push("");
+    lines.push(
+      zh
+        ? "| # | 运行 ID | 业务模块 | 模型 | 步数 | 峰值输入 | 总 Tokens | 费用 | 标记 |"
+        : "| # | Run ID | Feature | Model | Steps | Peak Input | Tokens | Cost | Flags |",
+    );
+    lines.push("|---:|---|---|---|---:|---:|---:|---:|---|");
+    report.outlierRuns.slice(0, 10).forEach((r, idx) => {
+      lines.push(
+        `| ${idx + 1} | \`${escapeMd(r.traceId.slice(0, 14))}\` | \`${escapeMd(r.feature)}\` | \`${escapeMd(r.modelId)}\` | ${r.steps} | ${fmtTok(r.peakInputTokens)} | ${fmtTok(r.totalTokens)} | **${fmtSpendVal(r.costMicroUsd)}** | ${r.flags.join(", ") || "—"} |`,
+      );
+    });
+    lines.push("");
+  }
+
+  if (report.scan.callsites.length > 0) {
+    lines.push(zh ? `### 4.${++mdS4} 代码库 LLM 调用点地图` : `### 4.${++mdS4} Codebase LLM Callsite Map`);
+    lines.push("");
+    lines.push(
+      zh
+        ? "| 代码位置 | SDK / 操作 | 模型 | functionId / 模块 | 工具数 | 遥测 |"
+        : "| Callsite | SDK / Op | Model | functionId / Surface | Tools | Telemetry |",
+    );
+    lines.push("|---|---|---|---|---:|---|");
+    for (const cs of report.scan.callsites.slice(0, 40)) {
+      const toolsStr =
+        cs.boundToolCount > 0
+          ? `${cs.boundToolCount}${cs.usesDeferredTools || cs.usesCodeMode ? " (deferred)" : ""}`
+          : "0";
+      lines.push(
+        `| \`${cs.file}:${cs.line}\` | \`${cs.sdk}\` · ${cs.operation} | \`${cs.modelId ?? "dynamic"}\` | \`${cs.functionId ?? cs.surface ?? "—"}\` | ${toolsStr} | ${cs.hasTelemetry ? "yes" : "missing"} |`,
+      );
+    }
+    lines.push("");
+  }
+
+  if (report.scan.logSources.length > 0) {
+    lines.push(zh ? `### 4.${++mdS4} 发现的工程日志/埋点源` : `### 4.${++mdS4} Discovered Log & Telemetry Sources`);
+    lines.push("");
+    for (const ls of report.scan.logSources) {
+      lines.push(`- **${ls.name}** (\`${ls.file}${ls.line ? `:${ls.line}` : ""}\`) — ${ls.notes}`);
+      lines.push(`  - ${zh ? "只读导出方式" : "Read-only export"}: \`${ls.exportRecipe}\``);
+    }
+    lines.push("");
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 2. Swiss Editorial Vector HTML/PDF Renderer (EN & ZH)
+// ═════════════════════════════════════════════════════════════════════════════
+
+function renderCostBarSvg(buckets: CostBucketRow[], lang: ReportLang): string {
+  if (buckets.length === 0) return "";
+  const W = 760;
+  const H = 20;
+  let x = 0;
+  const rects = buckets
+    .map((b) => {
+      const w = Math.max(2, (b.pct / 100) * W);
+      const r = `<rect x="${x.toFixed(1)}" y="0" width="${Math.min(w, W - x).toFixed(1)}" height="${H}" fill="${b.color}" />`;
+      x += w;
+      return r;
+    })
+    .join("");
+
+  const legend = buckets
+    .map(
+      (b) =>
+        `<span class="legend-item"><i class="swatch" style="background:${b.color}"></i><span>${escapeHtml(b.label)}</span> <strong>${escapeHtml(formatUsd(b.microUsd))}</strong> <span class="muted">(${b.pct.toFixed(1)}%)</span></span>`,
+    )
+    .join("");
+
+  return `
+  <div class="chart-block">
+    <div class="chart-title">${lang === "zh" ? "费用构成" : "Cost Composition"}</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="stacked-svg" role="img" aria-label="Cost composition">
+      <rect x="0" y="0" width="${W}" height="${H}" fill="#e4e4e7" />
+      ${rects}
+    </svg>
+    <div class="legend">${legend}</div>
+  </div>`;
+}
+
+function renderImpactSvg(
+  allMajor: GroupedRootCause[],
+  windowDays: number,
+  lang: ReportLang,
+): string {
+  const zh = lang === "zh";
+  const priced = allMajor
+    .filter((g) => g.totalSpendMicroUsd !== null && g.totalSpendMicroUsd > 0)
+    .slice(0, 8);
+  if (priced.length === 0) return "";
+
+  const maxSpend = Math.max(...priced.map((g) => g.totalSpendMicroUsd ?? 0), 1);
+  const labelW = 245;
+  const barW = 275;
+  const rightW = 300;
+  const W = labelW + barW + rightW;
+  const rowH = 28;
+  const H = priced.length * rowH + 26;
+
+  const rows = priced
+    .map((g, idx) => {
+      const y = 22 + idx * rowH;
+      const spend = g.totalSpendMicroUsd ?? 0;
+      const afterTuple = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
+      const afterLo = afterTuple ? afterTuple[0] : spend;
+      const afterHi = afterTuple ? afterTuple[1] : spend;
+
+      const spendW = Math.max(4, (spend / maxSpend) * barW);
+      const afterLoW = Math.min(spendW, (afterLo / maxSpend) * barW);
+      const afterHiW = Math.min(spendW, (afterHi / maxSpend) * barW);
+      const rangeW = Math.max(0, afterHiW - afterLoW);
+      const minSavW = Math.max(0, spendW - afterHiW);
+
+      const maxLen = zh ? 16 : 30;
+      const short = g.title.length > maxLen ? `${g.title.slice(0, maxLen - 1)}…` : g.title;
+      return `
+      <g transform="translate(0,${y})">
+        <text x="0" y="13" class="svg-label">${escapeHtml(g.refNum)} · ${escapeHtml(short)}</text>
+        <rect x="${labelW}" y="3" width="${barW}" height="11" rx="2" fill="#f4f4f5" />
+        ${afterLoW > 0 ? `<rect x="${labelW}" y="3" width="${afterLoW.toFixed(1)}" height="11" rx="2" fill="#52525b" />` : ""}
+        ${rangeW > 0 ? `<rect x="${(labelW + afterLoW).toFixed(1)}" y="3" width="${rangeW.toFixed(1)}" height="11" fill="#cbd5e1" />` : ""}
+        ${minSavW > 0 ? `<rect x="${(labelW + afterHiW).toFixed(1)}" y="3" width="${minSavW.toFixed(1)}" height="11" rx="2" fill="#15803d" />` : ""}
+        <text x="${labelW + barW + 10}" y="13" class="svg-val">${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="#15803d" font-weight="700">(${zh ? "省 " : "−"}${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))})</tspan></text>
+      </g>`;
+    })
+    .join("");
+
+  return `
+  <div class="chart-block">
+    <div class="chart-title">${zh ? `全仓主要优化项：${windowDays}天累计花费 → 优化后理论区间` : `Top Optimization Opportunities — ${windowDays}d Spend vs. Post-Fix Range`}</div>
+    <svg viewBox="0 0 ${W} ${H}" class="impact-svg" role="img" aria-label="Before and after spend breakdown">
+      <g transform="translate(${labelW}, 9)">
+        <rect x="0" y="-7" width="9" height="9" rx="2" fill="#52525b" />
+        <text x="13" y="1" class="svg-sub">${zh ? "理论优化后下界" : "After fix (min)"}</text>
+        <rect x="115" y="-7" width="9" height="9" rx="2" fill="#cbd5e1" />
+        <text x="128" y="1" class="svg-sub">${zh ? "可省弹性区间" : "Savings range"}</text>
+        <rect x="230" y="-7" width="9" height="9" rx="2" fill="#15803d" />
+        <text x="243" y="1" class="svg-sub">${zh ? "理论保底可省" : "Est. min savings"}</text>
+      </g>
+      ${rows}
+    </svg>
+  </div>`;
+}
+
+function severityPill(sev: Finding["severity"]): string {
+  const cls = sev === "high" ? "b-high" : sev === "medium" ? "b-med" : "b-low";
+  const label = sev === "high" ? "HIGH" : sev === "medium" ? "MEDIUM" : "LOW";
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+
+function verdictPill(v: BenchVariantVerdict["verdict"], lang: ReportLang): string {
+  const cls =
+    v === "IMPROVED"
+      ? "b-go"
+      : v === "REGRESSED"
+        ? "b-high"
+        : v === "NEUTRAL_OR_TRADEOFF"
+          ? "b-med"
+          : "b-low";
+  return `<span class="badge ${cls}">${verdictLabel(v, lang)}</span>`;
+}
+
+function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string {
+  const zh = lang === "zh";
+  const ranked = rankCandidates(v);
+  const orderedSummaries = [v.baseline, ...ranked.map((r) => r.summary)];
+
+  const decItemsHtml = ranked
+    .map((rc) => {
+      const isGo = rc.verdict.verdict === "IMPROVED";
+      const line = buildDecisionSummaryLine(rc, v.baseline, lang);
+      const labelHtml = rc.summary.description
+        ? `<strong>${escapeHtml(rc.summary.description)}</strong> <code class="muted-code">${escapeHtml(rc.summary.name)} · ${escapeHtml(rc.summary.modelLabel)}</code>`
+        : `<strong>${escapeHtml(rc.summary.name)}</strong> <code class="muted-code">${escapeHtml(rc.summary.modelLabel)}</code>`;
+      return `<div class="vdec-item ${isGo ? "vdec-go" : "vdec-no"}">
+        <div class="vdec-head">${verdictPill(rc.verdict.verdict, lang)} ${labelHtml}</div>
+        <div class="vdec-body">${escapeHtml(line)}</div>
+      </div>`;
+    })
+    .join("");
+
+  const compareRowsHtml = orderedSummaries
+    .map((s, idx) => {
+      const isBase = idx === 0;
+      const vd = isBase ? null : v.verdicts.find((x) => x.variantName === s.name);
+      const monthly = isBase
+        ? v.verdicts[0]?.projectedMonthlyBaselineMicroUsd
+        : vd?.projectedMonthlyCandidateMicroUsd;
+      const deltaStr =
+        vd?.costPerPassedDeltaPct !== null && vd?.costPerPassedDeltaPct !== undefined
+          ? ` <span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
+          : "";
+      return `
+      <tr class="${vd?.verdict === "REGRESSED" ? "row-muted" : ""}">
+        <td class="nw">${isBase ? `<span class="badge b-low">${zh ? "现网基线" : "BASELINE"}</span>` : verdictPill(vd?.verdict ?? "INCOMPLETE", lang)}</td>
+        <td>
+          <div><strong>${escapeHtml(variantDisplayName(s))}</strong></div>
+          <div class="muted-xs"><code>${formatBreakableCode(s.name)}</code> · <code>${formatBreakableCode(s.modelLabel)}</code></div>
+        </td>
+        <td class="num">
+          <div>${s.passed}/${s.total}</div>
+          <div class="muted-xs">${zh ? "核心" : "crit"} ${s.criticalPassed}/${s.criticalTotal}</div>
+        </td>
+        <td class="num">
+          <div><strong>${escapeHtml(fmtSpendVal(s.costPerPassedMicroUsd))}</strong></div>
+          ${deltaStr ? `<div class="muted-xs">${deltaStr}</div>` : ""}
+        </td>
+        <td class="num">${(s.p50Ms / 1000).toFixed(2)}s</td>
+        <td class="num">${monthly ? escapeHtml(fmtSpendVal(monthly)) : "—"}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const baseByCase = new Map(v.baseline.outcomes.map((o) => [o.caseId, o]));
+  const caseIds = v.baseline.outcomes.map((o) => ({ id: o.caseId, critical: o.critical }));
+  const matrixHeadHtml = orderedSummaries
+    .map((s, idx) => {
+      const vd = idx === 0 ? null : v.verdicts.find((x) => x.variantName === s.name);
+      const tag =
+        idx === 0
+          ? zh
+            ? "基线"
+            : "BASE"
+          : vd?.verdict === "IMPROVED"
+            ? zh
+              ? "可行"
+              : "GO"
+            : vd?.verdict === "REGRESSED"
+              ? zh
+                ? "拦截"
+                : "NO"
+              : "—";
+      return `<th class="num matrix-th">${formatBreakableCode(s.name)} <span class="th-tag nw">(${tag})</span></th>`;
+    })
+    .join("");
+
+  const matrixRowsHtml = caseIds
+    .map(({ id, critical }) => {
+      const baseOut = baseByCase.get(id);
+      const cells = orderedSummaries
+        .map((s, idx) => {
+          const o = s.outcomes.find((x) => x.caseId === id);
+          if (!o) return '<td class="num muted">—</td>';
+          const costStr = o.costMicroUsd.kind === "known" ? formatUsd(o.costMicroUsd.value) : "—";
+          const isRegression = idx > 0 && Boolean(baseOut?.passed) && !o.passed;
+          const isFix = idx > 0 && baseOut !== undefined && !baseOut.passed && o.passed;
+          const statusHtml = isRegression
+            ? `<span class="case-reg">${zh ? "退化 FAIL" : "REGR FAIL"}</span>`
+            : isFix
+              ? `<span class="case-fix">${zh ? "修复 PASS" : "FIX PASS"}</span>`
+              : `<span class="${o.passed ? "case-pass" : "case-fail"}">${o.passed ? "PASS" : "FAIL"}</span>`;
+          return `<td class="num">${statusHtml}<div class="muted-xs">${escapeHtml(costStr)}</div></td>`;
+        })
+        .join("");
+      return `<tr><td class="matrix-case"><code>${formatBreakableCode(id)}</code>${critical ? ' <span class="crit-tag">CRIT</span>' : ""}</td>${cells}</tr>`;
+    })
+    .join("");
+
+  const heading = v.title ? `${v.title}` : `${v.feature}`;
+  return `
+  <div class="bench-subblock">
+    <div class="bench-subhead">
+      <strong>${escapeHtml(heading)}</strong>
+      <span class="muted-xs">
+        <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${v.monthlyCalls ? ` · ${zh ? "按月" : "Monthly"} ${v.monthlyCalls.toLocaleString("en-US")} ${zh ? "次折算" : "calls"}` : ""}
+      </span>
+    </div>
+    <div class="vdec-list">${decItemsHtml}</div>
+    <table class="ev-table">
+      <thead>
+        <tr>
+          <th>${zh ? "判定" : "Decision"}</th><th>${zh ? "方案说明" : "Variant"}</th>
+          <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
+          <th class="num">${zh ? "单次成本" : "Cost / Pass"}</th><th class="num">p50</th>
+          <th class="num">${zh ? "月费折算" : "Est. Monthly"}</th>
+        </tr>
+      </thead>
+      <tbody>${compareRowsHtml}</tbody>
+    </table>
+    ${
+      matrixRowsHtml
+        ? `<table class="ev-table case-matrix-table">
+      <thead><tr><th>${zh ? "逐用例验收矩阵" : "Per-Case Verification Matrix"}</th>${matrixHeadHtml}</tr></thead>
+      <tbody>${matrixRowsHtml}</tbody>
+    </table>`
+        : ""
+    }
+  </div>`;
+}
+
+export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = {}): string {
+  const lang: ReportLang = opts.lang ?? "en";
+  const zh = lang === "zh";
+  const wDays = report.windowDays;
+  const proj = displayProject(report.projectPath);
+  const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
+  const hasUnpriced = report.overall.unpricedModels.length > 0;
+  const dailyAvg = totalCost > 0 && wDays > 0 ? formatUsd(Math.round(totalCost / wDays)) : "—";
+  const buckets = buildCostBuckets(report.overall, lang);
+  const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
+  const verifications = report.verifications ?? [];
+  const { byRef, unattached } = bindVerifications(allMajor, verifications);
+  const hasAnyVerified = verifications.length > 0;
+
+  // Compute progress KPIs against audit findings
+  const needReplayGroups = allMajor.filter((g) => g.verificationGate === "replay_required");
+  const noReplayCount = allMajor.filter((g) => g.verificationGate === "infra").length;
+  const verifiedBoundGroups = allMajor.filter((g) => (byRef.get(g.refNum)?.benches.length ?? 0) > 0);
+  const feasibleGroupCount = verifiedBoundGroups.filter(
+    (g) => byRef.get(g.refNum)?.status === "verified_ship",
+  ).length;
+  const blockedGroupCount = verifiedBoundGroups.filter(
+    (g) => byRef.get(g.refNum)?.status === "verified_blocked",
+  ).length;
+
+  // 1.1 By Feature rows
+  const featureRowsHtml = Object.entries(report.byFeature)
+    .sort((a, b) => {
+      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+      return cb - ca;
+    })
+    .slice(0, 15)
+    .map(([fKey, b]) => {
+      const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+      const share = totalCost > 0 ? (c / totalCost) * 100 : 0;
+      const outStr =
+        b.tokens.reasoning > 0
+          ? `${fmtTok(b.tokens.output)} <span class="muted">(${fmtTok(b.tokens.reasoning)} rsn)</span>`
+          : fmtTok(b.tokens.output);
+      return `
+      <tr>
+        <td class="nw"><code class="nw">${escapeHtml(fKey)}</code></td>
+        <td class="num">${b.calls.toLocaleString("en-US")}</td>
+        <td class="num">${b.traces.toLocaleString("en-US")}</td>
+        <td class="num">${cacheHitPct(b.tokens)}</td>
+        <td class="num">${fmtTok(b.tokens.uncachedInput)}</td>
+        <td class="num">${fmtTok(b.tokens.cacheRead)}</td>
+        <td class="num">${outStr}</td>
+        <td class="num"><strong>${escapeHtml(fmtSpendVal(b.costMicroUsd, b.unpricedModels.length > 0))}</strong></td>
+        <td class="num"><div class="share-cell"><span class="mini-bar"><span style="width:${share.toFixed(1)}%"></span></span><span>${share.toFixed(1)}%</span></div></td>
+      </tr>`;
+    })
+    .join("");
+
+  // 1.2 By Model rows
+  const modelRowsHtml = Object.entries(report.byModel)
+    .sort((a, b) => {
+      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+      return cb - ca;
+    })
+    .map(([mName, b]) => {
+      const unpriced = b.costMicroUsd.kind === "unavailable";
+      const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+      const share = !unpriced && totalCost > 0 ? `${((c / totalCost) * 100).toFixed(1)}%` : "—";
+      const cw = b.tokens.cacheWriteShort + b.tokens.cacheWriteLong;
+      return `
+      <tr>
+        <td><code class="nw">${escapeHtml(mName)}</code>${unpriced ? ' <span class="pill pill-med">UNPRICED</span>' : ""}</td>
+        <td class="num">${b.calls.toLocaleString("en-US")}</td>
+        <td class="num">${fmtTok(totalTokensOf(b.tokens))}</td>
+        <td class="num">${cacheHitPct(b.tokens)}</td>
+        <td class="num">${fmtTok(b.tokens.uncachedInput)}</td>
+        <td class="num">${fmtTok(b.tokens.cacheRead)}</td>
+        <td class="num">${fmtTok(cw)}</td>
+        <td class="num">${fmtTok(b.tokens.output)}</td>
+        <td class="num">${unpriced ? '<span class="muted">unpriced</span>' : `<strong>${escapeHtml(fmtSpendVal(b.costMicroUsd))}</strong>`}</td>
+        <td class="num">${share}</td>
+      </tr>`;
+    })
+    .join("");
+
+  // 2. ONE Unified Optimization & Verification Summary Table
+  const isFull = report.mode === "full";
+  const unifiedRowsHtml = [
+    ...allMajor.map((g) => {
+      const bound = byRef.get(g.refNum)!;
+      const vLine = buildRowVerificationLine(bound, lang);
+      const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
+      const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
+      const vSubHtml = vLine.text
+        ? `<div class="vrow-note ${vLine.kind === "go" ? "vrow-go" : vLine.kind === "no" ? "vrow-no" : "vrow-warn"}">${escapeHtml(vLine.text)}</div>`
+        : "";
+      const spendCellHtml =
+        spendStr !== "—"
+          ? `<div>${escapeHtml(spendStr)}</div>${afterStr !== "—" ? `<div class="muted-xs">${zh ? "优化后" : "after"} ${escapeHtml(afterStr)}</div>` : ""}`
+          : '<span class="muted">—</span>';
+      const benchCellHtml =
+        vLine.kind === "go"
+          ? `<div class="sav"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs">${zh ? "单次成本" : "cost/pass"}</div>`
+          : vLine.kind === "no"
+            ? `<div class="bad">${escapeHtml(vLine.measuredTag)}</div>`
+            : vLine.kind === "warn"
+              ? `<div class="vrow-warn"><strong>${escapeHtml(vLine.measuredTag)}</strong></div>`
+              : bound.status === "no_replay"
+                ? `<span class="muted">${zh ? "无需" : "n/a"}</span>`
+                : `<span class="muted">${zh ? "待测" : "pending"}</span>`;
+
+      return `
+      <tr>
+        <td class="nw" style="width:5%;"><strong>${escapeHtml(g.refNum)}</strong></td>
+        <td class="nw" style="width:11%;">${statusBadgeHtml(bound.status, lang)}</td>
+        <td style="width:${isFull ? "41%" : "53%"};">
+          <div><strong>${renderInlineHtml(g.title)}</strong></div>
+          ${vSubHtml}
+        </td>
+        <td class="scope-col" style="width:14%;"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
+        ${
+          isFull
+            ? `<td class="num" style="width:10%;">${spendCellHtml}</td>
+        <td class="num" style="width:10%;"><strong class="sav">${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))}</strong></td>
+        <td class="num" style="width:9%;">${benchCellHtml}</td>`
+            : `<td class="nw" style="width:9%;">${severityPill(g.severity)}</td><td class="num" style="width:8%;">${groupHitCount(g, isFull)}</td>`
+        }
+      </tr>`;
+    }),
+    ...(minorDirect.length > 0 && isFull
+      ? (() => {
+          const mSpend = minorDirect.reduce((s, g) => s + (g.totalSpendMicroUsd ?? 0), 0);
+          const mSav: [number, number] = [
+            minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[0] ?? 0), 0),
+            minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[1] ?? 0), 0),
+          ];
+          return [
+            `<tr>
+              <td class="nw muted">${zh ? "长尾" : "Minor"}</td>
+              <td class="nw muted">—</td>
+              <td class="muted">${zh ? `${minorDirect.length} 项低影响问题（合计占总花费 <1%）` : `${minorDirect.length} low-impact items (<1% of total spend)`}</td>
+              <td class="muted">—</td>
+              <td class="num muted"><div>${escapeHtml(formatUsdCompact(mSpend))}</div><div class="muted-xs">${zh ? "优化后" : "after"} ${escapeHtml(fmtRangeTuple(calcAfterFixTuple(mSpend, mSav)))}</div></td>
+              <td class="num muted">${escapeHtml(fmtRangeTuple(mSav))}</td>
+              <td class="num muted">—</td>
+            </tr>`,
+          ];
+        })()
+      : []),
+  ].join("");
+
+  const statusLegendHtml = `<p class="static-note">${
+    zh
+      ? `<strong>状态说明：</strong>「已实测 · 可行 / 拦截」表示已针对该诊断项运行 <code>trimto bench</code> 真实回放并给出通过或拦截结论；「待实测」为理论可行但改动上下文/提示词/模型需回放验证的方案；「无需回放」为不改模型行为的纯代码链路修复（如删重复重试、补埋点），跑单测或上线看日志即可。`
+      : `<strong>Status legend:</strong> <code>VERIFIED · SHIP / BLOCKED</code> reflects live <code>trimto bench</code> replay against that exact finding; <code>UNVERIFIED</code> items alter context, prompts, or models and need replay before rollout; <code>NO REPLAY</code> items are pure plumbing (telemetry, duplicate retries) that do not alter model behavior.`
+  }</p>`;
+
+  // Optional secondary table ONLY if extra exploratory benchmarks aren't bound to any 3.1-3.N finding
+  const unattachedSectionHtml =
+    unattached.length > 0
+      ? `<h3>${zh ? "附加回放实验（诊断清单之外的探索验证）" : "Additional Replay Experiments (Outside Diagnostic List)"}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "判定" : "Decision"}</th>
+        <th>${zh ? "实验方案说明" : "Experiment & Variant"}</th>
+        <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
+        <th class="num">${zh ? "单次通过成本" : "Cost / Pass"}</th>
+        <th>${zh ? "结论" : "Verdict"}</th>
+      </tr>
+    </thead>
+    <tbody>${unattached
+      .flatMap((v) =>
+        rankCandidates(v).map((rc) => {
+          const { summary: s, verdict: vd } = rc;
+          const deltaStr =
+            vd.costPerPassedDeltaPct !== null
+              ? ` <span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
+              : "";
+          return `<tr class="${vd.verdict === "REGRESSED" ? "row-muted" : ""}">
+            <td class="nw">${verdictPill(vd.verdict, lang)}</td>
+            <td><div><strong>${escapeHtml(variantDisplayName(s))}</strong></div><div class="muted-xs">${escapeHtml(v.title ?? v.feature)} · <code>${escapeHtml(s.modelLabel)}</code></div></td>
+            <td class="num">${s.passed}/${s.total} <span class="muted-xs">(${s.criticalPassed}/${s.criticalTotal})</span></td>
+            <td class="num"><strong>${escapeHtml(fmtSpendVal(s.costPerPassedMicroUsd))}</strong>${deltaStr}</td>
+            <td>${escapeHtml(conciseBenchReason(rc, v.baseline, lang))}</td>
+          </tr>`;
+        }),
+      )
+      .join("")}</tbody>
+  </table>`
+      : "";
+
+  // 3. Root-Cause & Verification Deep Dive (with (4) embedded bench right inside each 3.X!)
+  const renderTraceExamples = (f: Finding, primaryLoc?: string): string => {
+    const filtered = f.traceEvidenceRefs.filter((r) => {
+      if (!primaryLoc) return true;
+      const { ref } = splitEvidenceRef(r);
+      return ref !== primaryLoc || f.traceEvidenceRefs.length === 1;
+    });
+    const shown = filtered.slice(0, 3);
+    if (shown.length === 0) return "";
+    const itemsHtml = shown
+      .map((r) => {
+        const { ref, detail } = splitEvidenceRef(r);
+        if (primaryLoc && ref === primaryLoc) {
+          return detail ? `<div class="ev-item"><span class="ev-meta">${escapeHtml(detail)}</span></div>` : "";
+        }
+        const refHtml = ref.includes("/") ? formatFileLocHtml(ref) : `<span class="mono-id">${formatBreakableCode(ref)}</span>`;
+        return detail
+          ? `<div class="ev-item">${refHtml} <span class="ev-meta">· ${escapeHtml(detail)}</span></div>`
+          : `<div class="ev-item">${refHtml}</div>`;
+      })
+      .filter(Boolean)
+      .join("");
+    if (!itemsHtml) return "";
+    const total = f.totalMatches ?? 0;
+    const more =
+      total > shown.length && shown.length > 1
+        ? `<div class="ev-more">${zh ? `以上为 Top ${shown.length}（共 ${total} 处）` : `Top ${shown.length} of ${total}`}</div>`
+        : f.traceEvidenceRefs.length > shown.length && shown.length > 1
+          ? `<div class="ev-more">${zh ? `仅列 Top ${shown.length}` : `Showing top ${shown.length}`}</div>`
+          : "";
+    return `<div class="ev-list">${itemsHtml}${more}</div>`;
+  };
+
+  const dossiersHtml = allMajor
+    .map((g, gIdx) => {
+      const bound = byRef.get(g.refNum)!;
+      const isVerify = g.verificationGate === "replay_required";
+      const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
+      const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
+      const savStr = fmtRangeTuple(g.savingsRangeMicroUsd);
+      const hasMoney = spendStr !== "—" || savStr !== "—";
+      const steps = g.steps.length > 0 ? g.steps : collectUniqueSteps(g.findings);
+      const codeHint = g.findings.find((f) => f.remediation.codeHint)?.remediation.codeHint;
+
+      const rowsHtml = g.findings
+        .map((f) => {
+          const primaryLoc = f.codeRefs[0] ? `${f.codeRefs[0].file}:${f.codeRefs[0].line}` : undefined;
+          const isAggregated = f.traceEvidenceRefs.length > 1 && f.codeRefs.length > 1;
+          const hint =
+            g.track === "bench" && f.remediation.benchHint
+              ? `<div class="ev-hint">${renderInlineHtml(f.remediation.benchHint)}</div>`
+              : "";
+
+          if (!isFull) {
+            const firstEv = f.traceEvidenceRefs[0] ? splitEvidenceRef(f.traceEvidenceRefs[0]) : null;
+            const locCellHtml = isAggregated
+              ? `<span class="muted">${zh ? `聚合检出（共 ${f.totalMatches ?? f.codeRefs.length} 处）` : `Aggregated (${f.totalMatches ?? f.codeRefs.length} callsites)`}</span>`
+              : primaryLoc
+                ? `<span class="mono-path">${formatFileLocHtml(primaryLoc)}</span>`
+                : '<span class="muted">—</span>';
+            const detailHtml = isAggregated
+              ? `<div>${renderInlineHtml(localizeFindingTitle(f, lang))}</div>${renderTraceExamples(f)}`
+              : firstEv && primaryLoc && firstEv.ref === primaryLoc && firstEv.detail
+                ? `<div>${escapeHtml(firstEv.detail)}</div>`
+                : `<div>${renderInlineHtml(localizeFindingTitle(f, lang))}</div>`;
+            return `
+            <tr>
+              <td class="nw" style="width:17%;"><strong>${escapeHtml(f.featureKey)}</strong></td>
+              <td style="width:41%;">${locCellHtml}</td>
+              <td style="width:42%;">${detailHtml}${hint}</td>
+            </tr>`;
+          }
+
+          return `
+          <tr>
+            <td style="width:23%;"><strong>${escapeHtml(f.featureKey)}</strong>${primaryLoc && !isAggregated ? `<div class="mono-path sub-path">${formatFileLocHtml(primaryLoc)}</div>` : ""}</td>
+            <td>
+              <div>${renderInlineHtml(localizeFindingTitle(f, lang))}</div>
+              ${renderTraceExamples(f, isAggregated ? undefined : primaryLoc)}
+              ${hint}
+            </td>
+            <td class="num">${escapeHtml(fmtSpendCompactVal(f.currentSpendMicroUsd))}</td>
+            <td class="num">${escapeHtml(fmtAfterFixFromValues(f.currentSpendMicroUsd, f.estimatedSavings.microUsdRange))}</td>
+            <td class="num"><strong class="sav">${escapeHtml(fmtRangeVal(f.estimatedSavings.microUsdRange))}</strong></td>
+          </tr>`;
+        })
+        .join("");
+
+      const statusRailCls =
+        bound.status === "verified_ship"
+          ? "sav"
+          : bound.status === "verified_blocked"
+            ? "bad"
+            : bound.status === "unverified"
+              ? "rv-verify"
+              : "rv-infra";
+
+      const railMetaHtml = hasMoney
+        ? `<div class="rail-meta">
+            <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
+            <div><span class="rk">${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}</span><span class="rv rail-num">${escapeHtml(spendStr)}</span></div>
+            <div><span class="rk">${zh ? "优化后预计" : "After Fix"}</span><span class="rv">${escapeHtml(afterStr)}</span></div>
+            <div><span class="rk">${zh ? "理论可省" : "Est. Savings"}</span><span class="rv rail-num sav">${escapeHtml(savStr)}</span></div>
+          </div>`
+        : `<div class="rail-meta">
+            <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
+            <div><span class="rk">${zh ? "命中数量" : "Matches"}</span><span class="rv">${groupHitCount(g, isFull)}${zh ? " 处" : ""}</span></div>
+            <div><span class="rk">${zh ? "涉及模块" : "Scope"}</span><span class="rv mono-xs">${formatBreakableCode(scopePreview(g.features))}</span></div>
+          </div>`;
+
+      const embeddedBenchHtml =
+        bound.benches.length > 0
+          ? `<div class="dossier-ev bench-dossier-aligned">
+              <div class="sub-part-lbl">${zh ? "(4) 实测回放验收（trimto bench）" : "(4) Replay Verification Results (trimto bench)"}</div>
+              ${bound.benches.map((b) => renderEmbeddedBenchBlockHtml(b, lang)).join("")}
+            </div>`
+          : "";
+
+      return `
+      <article class="finding-sec ${gIdx === 0 ? "finding-sec-first" : ""}">
+        <div class="dossier-top">
+          <aside class="d-rail">
+            <div class="d-num">${escapeHtml(g.refNum)}</div>
+            <div class="d-sev-wrap">${severityPill(g.severity)}</div>
+            ${railMetaHtml}
+          </aside>
+          <div class="d-main">
+            <h3 class="dossier-h3">${renderInlineHtml(g.title)}</h3>
+            <div class="d-part">
+              <div class="sub-part-lbl">${zh ? "(1) 问题原因" : "(1) Root Cause"}</div>
+              <p class="mech-line">${renderInlineHtml(g.mechanism)}</p>
+            </div>
+            <div class="d-part">
+              <div class="sub-part-lbl">${zh ? "(2) 修复方案与验证要求" : "(2) Proposed Fix & Verification"}</div>
+              <p class="action-headline">${renderInlineHtml(g.actionSummary)}</p>
+              ${steps.length > 0 ? `<ol class="action-steps">${steps.map((s) => `<li>${renderInlineHtml(s)}</li>`).join("")}</ol>` : ""}
+              ${codeHint ? `<pre class="code-box">${escapeHtml(codeHint)}</pre>` : ""}
+              ${
+                bound.benches.length === 0
+                  ? `<p class="verify-line"><strong class="${isVerify ? "vl-req" : "vl-inf"}">${zh ? "上线前需验证：" : "Pre-rollout verification:"}</strong> ${escapeHtml(g.verifyNote)}</p>`
+                  : ""
+              }
+            </div>
+          </div>
+        </div>
+        <div class="dossier-ev">
+          <div class="sub-part-lbl">${zh ? `(3) 命中明细（${groupHitCount(g, isFull)} 处）` : `(3) Affected Callsites (${groupHitCount(g, isFull)})`}</div>
+          <table class="ev-table">
+            <thead>
+              <tr>
+                ${
+                  isFull
+                    ? `<th>${zh ? "业务模块与代码" : "Feature & Code"}</th>
+                <th>${zh ? "检出情况与样本" : "Finding & Top Examples"}</th>
+                <th class="num">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th>
+                <th class="num">${zh ? "优化后" : "After Fix"}</th>
+                <th class="num">${zh ? "理论可省" : "Est. Savings"}</th>`
+                    : `<th>${zh ? "业务模块" : "Feature"}</th>
+                <th>${zh ? "代码位置" : "Code Location"}</th>
+                <th>${zh ? "检出细节" : "Detail"}</th>`
+                }
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        ${embeddedBenchHtml}
+      </article>`;
+    })
+    .join("");
+
+  const unattachedDossiersHtml =
+    unattached.length > 0
+      ? `<div class="finding-sec">
+          <h3 style="margin-top:0;">${zh ? "附加回放实验详单（诊断清单外）" : "Additional Replay Experiments"}</h3>
+          ${unattached.map((b) => renderEmbeddedBenchBlockHtml(b, lang)).join("")}
+        </div>`
+      : "";
+
+  const minorRowsHtml = minorDirect
+    .flatMap((g) => g.findings)
+    .map((f) => {
+      const ev = f.traceEvidenceRefs[0] ? splitEvidenceRef(f.traceEvidenceRefs[0]) : null;
+      const evHtml = ev
+        ? `<code class="ev-id">${escapeHtml(ev.ref)}</code>${ev.detail ? ` <span class="ev-meta">${escapeHtml(ev.detail)}</span>` : ""}`
+        : '<span class="muted">—</span>';
+      return `
+      <tr>
+        <td class="nw"><code class="nw">${escapeHtml(f.featureKey)}</code></td>
+        <td>
+          <div>${renderInlineHtml(localizeFindingTitle(f, lang))}</div>
+          <div class="muted" style="font-size:10.2px;">→ ${renderInlineHtml(getRootCauseCopy(f.rootKey, lang, f.remediation.summary).actionSummary)}</div>
+        </td>
+        <td>${evHtml}</td>
+        <td class="num">${escapeHtml(fmtSpendCompactVal(f.currentSpendMicroUsd))}</td>
+        <td class="num">${escapeHtml(fmtAfterFixFromValues(f.currentSpendMicroUsd, f.estimatedSavings.microUsdRange))}</td>
+        <td class="num"><strong class="sav">${escapeHtml(fmtRangeVal(f.estimatedSavings.microUsdRange))}</strong></td>
+      </tr>`;
+    })
+    .join("");
+
+  // 4.1 Outliers
+  const outlierRowsHtml = report.outlierRuns
+    .slice(0, 10)
+    .map((r, idx) => {
+      const ts = new Date(r.startedAtMs).toISOString().slice(0, 16).replace("T", " ");
+      const flags =
+        r.flags.length > 0
+          ? r.flags.map((fl) => `<span class="pill pill-high">${escapeHtml(fl)}</span>`).join(" ")
+          : '<span class="muted">—</span>';
+      return `
+      <tr>
+        <td class="num muted">${idx + 1}</td>
+        <td class="nw"><code class="nw">${escapeHtml(r.traceId.slice(0, 14))}</code></td>
+        <td class="nw"><code class="nw">${escapeHtml(r.feature)}</code></td>
+        <td class="nw"><code class="nw">${escapeHtml(r.modelId)}</code></td>
+        <td class="muted nw">${ts}</td>
+        <td class="num">${r.steps}</td>
+        <td class="num">${fmtTok(r.peakInputTokens)}</td>
+        <td class="num">${fmtTok(r.totalTokens)}</td>
+        <td class="num"><strong>${escapeHtml(fmtSpendVal(r.costMicroUsd))}</strong></td>
+        <td class="nw">${flags}</td>
+      </tr>`;
+    })
+    .join("");
+
+  // 4.2 Callsite Map
+  const callsiteRowsHtml = report.scan.callsites
+    .slice(0, 35)
+    .map((cs) => {
+      const toolsStr =
+        cs.boundToolCount > 0
+          ? `${cs.boundToolCount}${cs.usesDeferredTools || cs.usesCodeMode ? ' <span class="pill pill-p0">def</span>' : ""}`
+          : "0";
+      const telPill = cs.hasTelemetry
+        ? '<span class="pill pill-p0">OK</span>'
+        : '<span class="pill pill-med">MISSING</span>';
+      return `
+      <tr>
+        <td style="width:40%;"><span class="mono-path">${formatFileLocHtml(`${cs.file}:${cs.line}`)}</span></td>
+        <td style="width:16%;"><code>${formatBreakableCode(cs.operation)}</code><div class="muted" style="font-size:10px;">${escapeHtml(cs.sdk)}</div></td>
+        <td style="width:19%;"><code>${formatBreakableCode(cs.modelId ?? "dynamic")}</code></td>
+        <td style="width:15%;"><code>${formatBreakableCode(cs.functionId ?? cs.surface ?? "—")}</code></td>
+        <td class="num nw" style="width:5%;">${toolsStr}</td>
+        <td class="nw" style="width:5%;">${telPill}</td>
+      </tr>`;
+    })
+    .join("");
+
+  // 4.3 Discovered Log Sources
+  const logSourceRowsHtml = report.scan.logSources
+    .map(
+      (ls) => `
+      <tr>
+        <td style="width:24%;"><strong>${renderInlineHtml(ls.name)}</strong><div class="muted" style="font-size:10.4px; margin-top:2px;">${escapeHtml(ls.notes)}</div></td>
+        <td style="width:26%;"><span class="mono-path">${formatFileLocHtml(`${ls.file}${ls.line ? `:${ls.line}` : ""}`)}</span></td>
+        <td class="nw" style="width:10%;">${ls.requiresPermission ? `<span class="pill pill-med">${zh ? "需用户授权" : "Ask User"}</span>` : `<span class="pill pill-p0">${zh ? "本地可读" : "Local"}</span>`}</td>
+        <td style="width:40%;"><code>${formatBreakableCode(ls.exportRecipe)}</code></td>
+      </tr>`,
+    )
+    .join("");
+
+  let htmlS1 = 0;
+  let htmlS4 = 0;
+  const distinctStaticModels = new Set(
+    report.scan.callsites.map((c) => c.modelId).filter((m): m is string => Boolean(m)),
+  );
+  const dynamicModelCallsites = report.scan.callsites.filter((c) => !c.modelId).length;
+  const distinctFeatures = new Set(
+    report.scan.callsites.map((c) => c.functionId ?? c.surface ?? c.file),
+  );
+  const logSourcesSectionNum =
+    (report.outlierRuns.length > 0 ? 1 : 0) + (report.scan.callsites.length > 0 ? 1 : 0) + 1;
+  const staticNoticeHtml =
+    report.mode !== "full"
+      ? `<p class="static-note">${
+          zh
+            ? report.scan.logSources.length > 0
+              ? `<strong>未接入账单数据：</strong>当前为纯静态代码扫描，仅展示代码级问题。已自动发现 ${report.scan.logSources.length} 个可用日志/埋点源（见 4.${logSourcesSectionNum}），接入后运行 <code>trimto audit --traces &lt;file&gt;</code> 即可生成真实花费与预计可省金额。`
+              : `<strong>未接入账单数据：</strong>当前为纯静态代码扫描，仅展示代码级问题。传入运行日志或账单数据（<code>trimto audit --traces &lt;file&gt;</code>）后，即可生成真实花费与预计可省金额。`
+            : report.scan.logSources.length > 0
+              ? `<strong>No billing/trace data connected:</strong> Static code scan only. Discovered ${report.scan.logSources.length} telemetry/log source(s) (see 4.${logSourcesSectionNum}) — run <code>trimto audit --traces &lt;file&gt;</code> to unlock actual spend and dollar savings.`
+              : `<strong>No billing/trace data connected:</strong> Static code scan only. Pass runtime usage logs via <code>trimto audit --traces &lt;file&gt;</code> to unlock actual spend and dollar savings.`
+        }</p>`
+      : "";
+
+  // KPI #4 — directly tracks verification progress against audit findings!
+  const kpi4Label =
+    verifiedBoundGroups.length > 0
+      ? zh
+        ? "诊断项实测进度"
+        : "Verification Progress"
+      : zh
+        ? "全仓诊断优化项"
+        : "Optimization Items";
+  const kpi4Val =
+    verifiedBoundGroups.length > 0
+      ? zh
+        ? `${verifiedBoundGroups.length}/${Math.max(needReplayGroups.length, verifiedBoundGroups.length)} 已实测`
+        : `${verifiedBoundGroups.length}/${Math.max(needReplayGroups.length, verifiedBoundGroups.length)} verified`
+      : needReplayGroups.length > 0 && noReplayCount > 0
+        ? zh
+          ? `${needReplayGroups.length} 待实测 · ${noReplayCount} 无需回放`
+          : `${needReplayGroups.length} unverified · ${noReplayCount} no-replay`
+        : needReplayGroups.length > 0
+          ? zh
+            ? `${needReplayGroups.length} 项待实测`
+            : `${needReplayGroups.length} unverified`
+          : zh
+            ? `${noReplayCount} 项无需回放`
+            : `${noReplayCount} no-replay`;
+  const kpi4Sub =
+    verifiedBoundGroups.length > 0
+      ? zh
+        ? `${feasibleGroupCount} 项可行 · ${blockedGroupCount} 项拦截 · ${noReplayCount} 项无需回放`
+        : `${feasibleGroupCount} ship · ${blockedGroupCount} blocked · ${noReplayCount} no-replay`
+      : allMajor[0]?.savingsRangeMicroUsd
+        ? `${zh ? "头号理论可省" : "Top est."}: ${fmtRangeTuple(allMajor[0].savingsRangeMicroUsd)}`
+        : `${report.findings.length} ${zh ? "条检出" : "finding(s)"}`;
+
+  const modeLabel =
+    report.mode === "full"
+      ? hasAnyVerified
+        ? zh
+          ? `代码 × 运行日志 (${wDays}d) + 实测验收`
+          : `Code × Traces (${wDays}d) + Replay Bench`
+        : zh
+          ? `代码 × 运行日志 (${wDays}d)`
+          : `Code × Runtime Traces (${wDays}d)`
+      : hasAnyVerified
+        ? zh
+          ? "静态代码扫描 + 实测验收"
+          : "Static Scan + Replay Bench"
+        : zh
+          ? "纯静态代码扫描"
+          : "Static Code Scan";
+
+  return `<!doctype html>
+<html lang="${zh ? "zh-CN" : "en"}">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>TrimTo · ${escapeHtml(proj)}</title>
+<style>
+  @page { size: A4; margin: 13mm 14mm 12mm 14mm; }
+  :root {
+    --bg: #ffffff;
+    --surface: #fafafa;
+    --surface-2: #f4f4f5;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --ink: #09090b;
+    --ink-2: #3f3f46;
+    --muted: #71717a;
+    --blue: #2563eb;
+    --green: #15803d;
+    --red: #dc2626;
+    --amber: #d97706;
+    --purple: #6d28d9;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif;
+    background: var(--bg); color: var(--ink); max-width: 960px; margin: 0 auto;
+    padding: 24px 20px 40px; font-size: 11px; line-height: 1.56;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  code {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.88em; background: var(--surface-2); border: none;
+    padding: 1px 4px; border-radius: 2px; color: var(--ink); overflow-wrap: break-word;
+  }
+  .muted-code { font-size: 9.4px; color: var(--muted); background: none; padding: 0; }
+  td code { background: none; border: none; padding: 0; font-size: 10.1px; color: var(--ink-2); }
+  .mono-path {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 9.9px; line-height: 1.46; overflow-wrap: break-word;
+  }
+  .path-dir { color: var(--muted); }
+  .path-file { color: var(--ink); font-weight: 500; white-space: nowrap; }
+  .sub-path { font-size: 9.6px; margin-top: 2px; }
+  .mono-id {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 9.9px; color: var(--ink); font-weight: 500;
+  }
+  .mono-xs {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 9.6px; color: var(--ink-2); overflow-wrap: break-word; line-height: 1.45;
+  }
+  .muted { color: var(--muted); }
+  .muted-xs { font-size: 9.5px; color: var(--muted); line-height: 1.4; }
+  .nw { white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .sav { color: var(--green); }
+  .sav-xs { font-size: 9.5px; color: var(--green); font-weight: 700; }
+  .bad { color: var(--red); font-weight: 700; }
+  .bad-xs { font-size: 9.5px; color: var(--red); font-weight: 700; }
+  .row-muted td { color: var(--muted); }
+
+  .report-header {
+    border-top: 3px solid var(--ink);
+    border-bottom: 1px solid var(--border-strong);
+    padding: 12px 0 11px; margin-bottom: 20px;
+  }
+  .brand-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 5px; }
+  .brand { font-size: 9.5px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+  .report-header h1 { margin: 0 0 5px; font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15; color: var(--ink); }
+  .meta-line { font-size: 10.6px; color: var(--muted); }
+  .meta-line strong { color: var(--ink-2); font-weight: 600; }
+
+  h2 {
+    font-size: 16px; font-weight: 700; letter-spacing: -0.01em;
+    margin: 26px 0 12px; padding-bottom: 6px;
+    border-bottom: 1.5px solid var(--ink); color: var(--ink);
+    break-after: avoid; page-break-after: avoid;
+  }
+  .section-page-break { break-before: page; page-break-before: always; margin-top: 0; }
+  h3 {
+    font-size: 12px; font-weight: 600; margin: 15px 0 7px; color: #27272a;
+    break-after: avoid; page-break-after: avoid;
+  }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; margin: 12px 0 18px; break-inside: avoid; }
+  .kpi { padding: 4px 14px 4px 0; }
+  .kpi + .kpi { border-left: 1px solid var(--border); padding-left: 14px; }
+  .kpi:last-child { padding-right: 0; }
+  .kpi-lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #52525b; margin-bottom: 3px; }
+  .kpi-val { font-size: 19.5px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.025em; line-height: 1.25; color: var(--ink); }
+  .kpi-sub { font-size: 10.1px; color: var(--muted); margin-top: 2px; }
+  .static-note {
+    margin: 4px 0 14px; padding: 2px 0 2px 10px;
+    border-left: 2px solid #a1a1aa;
+    font-size: 10.1px; color: #52525b; line-height: 1.55;
+    break-inside: avoid;
+  }
+  .static-note strong { color: var(--ink); font-weight: 600; }
+
+  .badge {
+    display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: 0.04em;
+    padding: 2px 6.5px; border-radius: 2px; line-height: 1.3; vertical-align: middle; white-space: nowrap;
+    color: #ffffff;
+  }
+  .b-high { background: #dc2626; }
+  .b-med { background: #d97706; }
+  .b-low { background: #71717a; }
+  .b-go { background: #15803d; }
+  .b-verify { background: #2563eb; }
+  .b-infra { background: #52525b; }
+
+  .pill { display: inline-block; font-size: 9px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 2px; vertical-align: middle; white-space: nowrap; color: #ffffff; }
+  .pill-high { background: #dc2626; }
+  .pill-med { background: #d97706; }
+  .pill-low { background: #71717a; }
+  .pill-p0 { background: #15803d; }
+  .pill-share { background: var(--ink); }
+
+  .vrow-note { font-size: 9.8px; margin-top: 2.5px; line-height: 1.44; }
+  .vrow-go { color: #15803d; }
+  .vrow-no { color: #dc2626; }
+  .vrow-warn { color: #b45309; }
+
+  .chart-block { border-top: 1px solid var(--border-strong); border-bottom: 1px solid var(--border-strong); padding: 11px 0; margin: 10px 0 14px; break-inside: avoid; }
+  .chart-title { font-size: 10px; font-weight: 700; color: #52525b; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px; }
+  .stacked-svg { width: 100%; height: 18px; display: block; border-radius: 3px; overflow: hidden; }
+  .impact-svg { width: 100%; height: auto; display: block; }
+  .svg-label { font-size: 10.5px; fill: #09090b; font-weight: 500; }
+  .svg-val { font-size: 10px; fill: #3f3f46; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .svg-sub { font-size: 9.6px; fill: #71717a; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; font-size: 10.5px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 12px; font-size: 10.6px; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  th {
+    text-align: left; font-size: 9.8px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.04em; color: #52525b; border-bottom: 1.5px solid var(--ink);
+    padding: 5.5px 6px; background: transparent; white-space: nowrap;
+  }
+  .th-tag { font-weight: 500; color: var(--muted); text-transform: none; }
+  td { border-bottom: 1px solid var(--border); padding: 6px 6px; vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  .share-cell { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+  .mini-bar { display: inline-block; width: 38px; height: 5px; background: #e4e4e7; border-radius: 2px; overflow: hidden; }
+  .mini-bar > span { display: block; height: 100%; background: var(--ink); }
+
+  .finding-sec {
+    margin: 24px 0 0; padding-top: 16px; border-top: 1px solid var(--border-strong);
+  }
+  .finding-sec-first { margin-top: 8px; padding-top: 4px; border-top: none; }
+  .dossier-top {
+    display: grid; grid-template-columns: 128px 1fr; gap: 20px;
+    break-inside: avoid; page-break-inside: avoid;
+    break-after: avoid; page-break-after: avoid;
+  }
+  .d-rail { border-right: 1px solid var(--border); padding-right: 14px; }
+  .d-num { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); line-height: 1.25; font-variant-numeric: tabular-nums; }
+  .d-sev-wrap { margin: 5px 0 11px; }
+  .rail-meta { display: flex; flex-direction: column; gap: 8px; }
+  .rk { display: block; font-size: 9.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .rv { display: block; font-size: 10.6px; font-weight: 600; color: #18181b; margin-top: 1.5px; line-height: 1.35; }
+  .rv-verify { color: #2563eb; }
+  .rv-infra { color: #52525b; }
+  .rail-num { font-size: 12.6px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+  .d-main { min-width: 0; }
+  .dossier-h3 { margin: 0 0 10px; font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.38; letter-spacing: -0.015em; }
+  .d-part { margin-bottom: 10px; }
+  .sub-part-lbl { font-size: 11.3px; font-weight: 700; color: var(--ink); margin: 0 0 4px; break-after: avoid; page-break-after: avoid; }
+  .mech-line { margin: 0; font-size: 10.7px; color: var(--ink-2); line-height: 1.58; }
+  .action-headline { margin: 0 0 4px; font-size: 10.7px; font-weight: 500; color: var(--ink); line-height: 1.56; }
+  .action-steps { margin: 0 0 2px 17px; padding: 0; font-size: 10.5px; color: var(--ink-2); line-height: 1.56; }
+  .action-steps li { margin: 2.5px 0; }
+  .verify-line {
+    margin: 6px 0 0; padding-left: 9px; border-left: 2px solid var(--border-strong);
+    font-size: 10.2px; color: #52525b; line-height: 1.52;
+  }
+  .vl-req { color: #1d4ed8; font-weight: 700; }
+  .vl-inf { color: #3f3f46; font-weight: 700; }
+
+  .dossier-ev { padding-left: 148px; margin-top: 2px; }
+  .bench-dossier-aligned { margin-top: 12px; padding-top: 10px; }
+  .bench-dossier-aligned > .sub-part-lbl { padding-top: 10px; border-top: 1px dashed var(--border-strong); }
+  .bench-subblock { margin-top: 6px; }
+  .bench-subblock + .bench-subblock { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
+  .bench-subhead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; font-size: 10.6px; break-after: avoid; page-break-after: avoid; }
+  .scope-col { overflow-wrap: break-word; line-height: 1.42; }
+  .matrix-th { white-space: normal; font-size: 9px; line-height: 1.3; vertical-align: bottom; }
+  .matrix-case { overflow-wrap: break-word; }
+  .ev-table { margin: 4px 0 6px; font-size: 10.1px; }
+  .ev-table th { font-size: 9.5px; border-bottom: 1px solid #a1a1aa; padding: 4.5px 5px; }
+  .ev-table td { padding: 5px 5px; }
+  .case-matrix-table { margin-top: 6px; }
+  .ev-list { margin-top: 3px; }
+  .ev-item { margin: 2px 0; line-height: 1.44; }
+  .ev-meta { color: var(--muted); font-size: 9.8px; }
+  .ev-more { color: var(--muted); font-size: 9.4px; margin-top: 2px; font-style: italic; }
+  .ev-hint { font-size: 9.8px; color: var(--blue); margin-top: 3px; }
+  .code-box {
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+    padding: 6px 10px; border-radius: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.9px;
+    white-space: pre-wrap; margin: 6px 0 0;
+  }
+
+  .vdec-list { margin: 4px 0 8px; }
+  .vdec-item { padding: 4px 0 4.5px 10px; margin: 4px 0; border-left: 2.5px solid var(--border-strong); break-inside: avoid; }
+  .vdec-go { border-left-color: #15803d; }
+  .vdec-no { border-left-color: #dc2626; }
+  .vdec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 10.5px; margin-bottom: 2px; }
+  .vdec-body { font-size: 10.1px; color: var(--ink-2); line-height: 1.48; }
+  .crit-tag { display: inline-block; font-size: 8px; font-weight: 700; letter-spacing: 0.04em; background: #09090b; color: #fff; padding: 1px 4px; border-radius: 2px; margin-left: 4px; vertical-align: middle; }
+  .case-pass { color: #15803d; font-weight: 700; font-size: 9.4px; }
+  .case-fix { color: #15803d; font-weight: 700; font-size: 9.4px; }
+  .case-fail { color: #71717a; font-weight: 600; font-size: 9.4px; }
+  .case-reg { color: #dc2626; font-weight: 700; font-size: 9.4px; }
+
+  footer {
+    margin-top: 14px; padding-top: 7px; border-top: 1px solid var(--border-strong);
+    font-size: 9.8px; color: var(--muted); display: flex; justify-content: space-between;
+    break-before: avoid; page-break-before: avoid;
+    break-inside: avoid; page-break-inside: avoid;
+  }
+
+  @media print {
+    body { padding: 0; max-width: none; }
+    h2 { margin: 22px 0 10px; }
+    h2.section-page-break { margin-top: 0; }
+    table { margin: 4px 0 10px; }
+    td { padding: 5.5px 6px; }
+    .finding-sec { margin: 20px 0 0; padding-top: 14px; }
+    .finding-sec-first { margin-top: 6px; padding-top: 2px; }
+  }
+</style>
+</head>
+<body>
+  <header class="report-header">
+    <div class="brand-row">
+      <span class="brand">TRIMTO · ${
+        hasAnyVerified
+          ? zh
+            ? "AI 工程 LLM 成本诊断与实测验收报告"
+            : "AI ENGINEERING COST AUDIT & VERIFICATION REPORT"
+          : zh
+            ? "AI 工程 LLM 成本诊断报告"
+            : "AI ENGINEERING LLM COST REPORT"
+      }</span>
+      ${opts.share ? `<span class="pill pill-share">${zh ? "公开脱敏版" : "SHARE-SAFE REDACTED"}</span>` : ""}
+    </div>
+    <h1>${escapeHtml(proj)}</h1>
+    <div class="meta-line">
+      <strong>${zh ? "模式：" : "Mode:"}</strong> ${escapeHtml(modeLabel)} &nbsp;·&nbsp;
+      <strong>${zh ? "LLM 调用点：" : "Callsites:"}</strong> ${report.scan.callsites.length} &nbsp;·&nbsp;
+      <strong>${zh ? "生成：" : "Generated:"}</strong> ${escapeHtml(report.generatedAt.slice(0, 19).replace("T", " "))} UTC
+      ${opts.elapsedMs !== undefined ? ` &nbsp;·&nbsp; <strong>${zh ? "耗时：" : "Scan:"}</strong> ${(opts.elapsedMs / 1000).toFixed(2)}s` : ""}
+    </div>
+  </header>
+
+  <h2 style="margin-top:8px;">${
+    report.mode === "full"
+      ? zh
+        ? "1. 账单总览"
+        : "1. Spend Overview"
+      : zh
+        ? "1. 扫描总览"
+        : "1. Scan Overview"
+  }</h2>
+  <section class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-lbl">${report.mode === "full" ? (zh ? `估算花费 (${wDays}d)` : `Est. Spend (${wDays}d)`) : (zh ? "LLM 调用点" : "LLM Callsites")}</div>
+      <div class="kpi-val">${report.mode === "full" ? escapeHtml(fmtSpendVal(report.overall.costMicroUsd, hasUnpriced)) : report.scan.callsites.length}</div>
+      <div class="kpi-sub">${report.mode === "full" ? `~${escapeHtml(dailyAvg)}/${zh ? "天" : "day"}` : zh ? `覆盖 ${distinctFeatures.size} 个业务模块` : `across ${distinctFeatures.size} feature(s)`}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">${report.mode === "full" ? (zh ? "总 Token 消耗" : "Total Tokens") : (zh ? "识别到的模型" : "Detected Models")}</div>
+      <div class="kpi-val">${report.mode === "full" ? escapeHtml(fmtTok(totalTokensOf(report.overall.tokens))) : zh ? `${distinctStaticModels.size} 个模型` : `${distinctStaticModels.size} models`}</div>
+      <div class="kpi-sub">${report.mode === "full" ? `${zh ? "缓存命中率" : "Cache hit"}: ${escapeHtml(cacheHitPct(report.overall.tokens))}` : dynamicModelCallsites > 0 ? (zh ? `另有 ${dynamicModelCallsites} 处动态路由` : `+ ${dynamicModelCallsites} dynamic`) : zh ? "均为显式静态模型" : "all statically pinned"}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">${report.mode === "full" ? (zh ? "业务调用规模" : "Traffic Scale") : (zh ? "已接遥测覆盖" : "Telemetry Coverage")}</div>
+      <div class="kpi-val">${report.mode === "full" ? `${report.overall.calls.toLocaleString("en-US")} ${zh ? "次" : "calls"}` : `${report.scan.callsites.filter((c) => c.hasTelemetry).length}/${report.scan.callsites.length}`}</div>
+      <div class="kpi-sub">${report.mode === "full" ? `${report.overall.traces.toLocaleString("en-US")} ${zh ? "条运行" : "runs"} · ${report.scan.callsites.length} ${zh ? "个调用点" : "callsites"}` : zh ? `发现 ${report.scan.logSources.length} 个日志/埋点源` : `${report.scan.logSources.length} log source(s) found`}</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-lbl">${escapeHtml(kpi4Label)}</div>
+      <div class="kpi-val">${escapeHtml(kpi4Val)}</div>
+      <div class="kpi-sub">${escapeHtml(kpi4Sub)}</div>
+    </div>
+  </section>
+
+  ${report.mode === "full" ? renderCostBarSvg(buckets, lang) : staticNoticeHtml}
+
+  ${
+    featureRowsHtml
+      ? `<h3>${zh ? `1.${++htmlS1} 按业务模块拆分` : `1.${++htmlS1} By Feature / Workflow`}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "业务模块 / functionId" : "Feature / functionId"}</th><th class="num">${zh ? "调用数" : "Calls"}</th><th class="num">${zh ? "运行数" : "Runs"}</th>
+        <th class="num">${zh ? "缓存%" : "Cache%"}</th><th class="num">Input</th><th class="num">Cache Read</th>
+        <th class="num">Output</th><th class="num">${zh ? "估算花费" : "Est. Cost"}</th><th class="num">${zh ? "占比" : "Share"}</th>
+      </tr>
+    </thead>
+    <tbody>${featureRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
+
+  ${
+    modelRowsHtml
+      ? `<h3>${zh ? `1.${++htmlS1} 按模型拆分` : `1.${++htmlS1} By Model`}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "模型" : "Model"}</th><th class="num">${zh ? "调用数" : "Calls"}</th><th class="num">Tokens</th><th class="num">${zh ? "缓存%" : "Cache%"}</th>
+        <th class="num">Input</th><th class="num">Cache Read</th><th class="num">Cache Wr</th><th class="num">Output</th>
+        <th class="num">${zh ? "估算花费" : "Est. Cost"}</th><th class="num">${zh ? "占比" : "Share"}</th>
+      </tr>
+    </thead>
+    <tbody>${modelRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
+
+  <h2 class="${report.mode === "full" ? "section-page-break" : ""}">${
+    zh ? "2. 全部优化项与验证结论" : "2. Optimization & Verification Summary"
+  }</h2>
+  ${renderImpactSvg(allMajor, wDays, lang)}
+
+  ${
+    unifiedRowsHtml
+      ? `<table>
+    <thead>
+      <tr>
+        <th>${zh ? "编号" : "Ref"}</th>
+        <th>${zh ? "验证状态" : "Status"}</th>
+        <th>${zh ? "根因与实测方案结论" : "Root Cause & Verified Decision"}</th>
+        <th>${zh ? "涉及模块" : "Scope"}</th>
+        ${
+          isFull
+            ? `<th class="num">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num">${zh ? "理论可省" : "Est. Savings"}</th><th class="num">${zh ? "回放实测" : "Bench Delta"}</th>`
+            : `<th>${zh ? "等级" : "Sev."}</th><th class="num">${zh ? "命中处" : "Hits"}</th>`
+        }
+      </tr>
+    </thead>
+    <tbody>${unifiedRowsHtml}</tbody>
+  </table>
+  ${statusLegendHtml}`
+      : ""
+  }
+
+  ${unattachedSectionHtml}
+
+  <h2>${zh ? "3. 根因与实测详单" : "3. Root-Cause & Verification Deep Dive"}</h2>
+  ${dossiersHtml || `<p class="muted">${zh ? "未检出超阈值的浪费模式。" : "No waste patterns exceeded thresholds."}</p>`}
+  ${unattachedDossiersHtml}
+
+  ${
+    minorRowsHtml
+      ? `<div class="finding-sec"><h3 style="margin-top:0;">${zh ? "长尾低影响项（单项 <1% 且 <$15）" : "Minor Findings (<1% of Spend & <$15)"}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "业务模块" : "Feature"}</th><th>${zh ? "问题与建议" : "Issue & Fix"}</th><th>${zh ? "样本" : "Example"}</th>
+        <th class="num">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num">${zh ? "优化后" : "After Fix"}</th><th class="num">${zh ? "理论可省" : "Est. Savings"}</th>
+      </tr>
+    </thead>
+    <tbody>${minorRowsHtml}</tbody>
+  </table></div>`
+      : ""
+  }
+
+  <h2>${zh ? "4. 辅助明细" : "4. Reference"}</h2>
+
+  ${
+    outlierRowsHtml
+      ? `<h3>${zh ? `4.${++htmlS4} 高耗异常运行 Top 10` : `4.${++htmlS4} Top Outlier Runs`}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th class="num">#</th><th>${zh ? "运行 ID" : "Run ID"}</th><th>${zh ? "业务模块" : "Feature"}</th><th>${zh ? "模型" : "Model"}</th>
+        <th>UTC</th><th class="num">${zh ? "步数" : "Steps"}</th><th class="num">${zh ? "峰值输入" : "Peak In"}</th>
+        <th class="num">Tokens</th><th class="num">${zh ? "费用" : "Cost"}</th><th>${zh ? "标记" : "Flags"}</th>
+      </tr>
+    </thead>
+    <tbody>${outlierRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
+
+  ${
+    callsiteRowsHtml
+      ? `<h3>${zh ? `4.${++htmlS4} 代码库 LLM 调用点地图` : `4.${++htmlS4} Codebase LLM Callsite Map`}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "代码位置" : "Callsite"}</th><th>SDK</th><th>${zh ? "模型" : "Model"}</th>
+        <th>functionId</th><th class="num">${zh ? "工具" : "Tools"}</th><th>${zh ? "遥测" : "Telemetry"}</th>
+      </tr>
+    </thead>
+    <tbody>${callsiteRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
+
+  ${
+    logSourceRowsHtml
+      ? `<h3>${zh ? `4.${++htmlS4} 自动发现的工程日志/埋点源` : `4.${++htmlS4} Discovered Log & Telemetry Sources`}</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>${zh ? "日志源" : "Source"}</th><th>${zh ? "定义位置" : "Defined At"}</th><th>${zh ? "权限" : "Access"}</th><th>${zh ? "只读导出方式" : "Read-Only Export"}</th>
+      </tr>
+    </thead>
+    <tbody>${logSourceRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
+
+  <footer>
+    <span>Generated by <strong>TrimTo</strong></span>
+    <span>Local-only analysis · zero telemetry uploaded</span>
+  </footer>
+</body>
+</html>`;
+}

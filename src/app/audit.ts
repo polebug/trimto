@@ -1,84 +1,123 @@
-import { z } from 'zod'
-import { discover, replaceText } from '../adapters/claude/instructions.ts'
-import { checkInstruction, instructionRule } from '../core/instructions.ts'
-import { digest } from '../local/project.ts'
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { buildLedger, emptyBreakdown } from "../core/ledger.js";
+import { loadPriceCatalog } from "../core/pricing.js";
+import { redactAuditReport } from "../core/redact.js";
+import type { AuditReport, BenchResult, RepoScanResult } from "../core/types.js";
+import { runDetectors } from "../detectors/index.js";
+import { scanRepository } from "../scanner/index.js";
+import { loadTraces } from "../traces/index.js";
 
-export function audit(directory: string, thresholdBytes?: number) {
-  return assess(discover(directory), thresholdBytes)
+export interface RunAuditOptions {
+  readonly projectPath: string;
+  readonly scan?: RepoScanResult;
+  readonly tracesPath?: string;
+  readonly benchPaths?: string[];
+  readonly windowDays?: number;
+  readonly priceCatalogPath?: string;
+  readonly share?: boolean;
+  readonly includeTests?: boolean;
 }
 
-function assess({ instructions, gaps }: ReturnType<typeof discover>, thresholdBytes?: number) {
-  const rule = thresholdBytes === undefined ? null : instructionRule(thresholdBytes)
-  const files = instructions.map(file => {
-    const assessment = rule && checkInstruction(rule, file.path, file.startupBytes)
-    const state = assessment?.state ?? (file.startupBytes === null ? 'unknown' : 'unrated')
-    return { ...file, state, assessment }
-  })
-  const complete = gaps.length === 0 && files.every(file => file.startupBytes !== null)
-  const graphStartupBytes = complete ? files.reduce((sum, file) => sum + file.startupBytes!, 0) : null
-  const evidence = {
-    kind: 'trimto.audit.v1', agent: 'claude-code', scope: 'project-root-defaults',
-    thresholdBytes: thresholdBytes ?? null, graphStartupBytes, files, gaps,
-    unavailable: ['runtimeLoading', 'tokenUsage', 'cost', 'taskOutcomes'],
+export function loadBenchResults(paths: string[]): BenchResult[] {
+  const results: BenchResult[] = [];
+  const seenRunIds = new Set<string>();
+  const tryLoadFile = (filePath: string) => {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<BenchResult>;
+      if (parsed && parsed.schemaVersion === "trimto.bench.v2" && parsed.runId && !seenRunIds.has(parsed.runId)) {
+        seenRunIds.add(parsed.runId);
+        results.push(parsed as BenchResult);
+      }
+    } catch {
+      // Ignore malformed/non-bench JSON files
+    }
+  };
+
+  for (const raw of paths) {
+    const abs = resolve(raw);
+    if (!existsSync(abs)) continue;
+    const st = statSync(abs);
+    if (st.isFile()) {
+      tryLoadFile(abs);
+    } else if (st.isDirectory()) {
+      const direct = join(abs, "result.json");
+      if (existsSync(direct)) {
+        tryLoadFile(direct);
+      } else {
+        for (const ent of readdirSync(abs, { withFileTypes: true })) {
+          if (ent.isDirectory()) {
+            const nested = join(abs, ent.name, "result.json");
+            if (existsSync(nested)) tryLoadFile(nested);
+          } else if (ent.isFile() && ent.name.endsWith(".json")) {
+            tryLoadFile(join(abs, ent.name));
+          }
+        }
+      }
+    }
   }
-  // A reproducible content fingerprint only. It conveys no authority over a project.
-  return { ...evidence, fingerprint: digest(JSON.stringify(evidence)) }
+  return results.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
 }
 
-export type Audit = ReturnType<typeof audit>
+export function runAudit(opts: RunAuditOptions): AuditReport {
+  const root = resolve(opts.projectPath);
+  const catalog = loadPriceCatalog(opts.priceCatalogPath);
+  const scan = opts.scan ?? scanRepository(root, { includeTests: opts.includeTests });
+  const verifications = opts.benchPaths && opts.benchPaths.length > 0 ? loadBenchResults(opts.benchPaths) : undefined;
 
-// Both directories are selected by the caller. Use one scanner and one
-// threshold, then compare files by logical path rather than by content hash.
-export function recheck(baseline: string, candidate: string, thresholdBytes?: number) {
-  return compare(audit(baseline, thresholdBytes), audit(candidate, thresholdBytes))
-}
+  let report: AuditReport;
+  if (opts.tracesPath) {
+    const traces = loadTraces(opts.tracesPath, catalog, { windowDays: opts.windowDays });
+    const ledger = buildLedger(traces.llmEvents, catalog);
+    const findings = runDetectors(scan, ledger, traces.toolEvents, catalog, traces.windowDays);
 
-const replacement = z.strictObject({
-  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
-  path: z.string(),
-  // Reject lone surrogates before UTF-8 encoding can silently replace them.
-  text: z.string().regex(/^[^\uD800-\uDFFF]*$/u),
-})
+    report = {
+      schemaVersion: "trimto.audit.v2",
+      generatedAt: new Date().toISOString(),
+      projectPath: root,
+      mode: "full",
+      windowDays: traces.windowDays,
+      traceSource: {
+        path: traces.sourcePath,
+        format: traces.format,
+        eventsLoaded: traces.llmEvents.length,
+        toolEventsLoaded: traces.toolEvents.length,
+        skippedRows: traces.skippedRows,
+      },
+      scan,
+      overall: ledger.overall,
+      byFeature: ledger.byFeature,
+      byModel: ledger.byModel,
+      outlierRuns: ledger.outlierRuns,
+      findings,
+      ...(verifications && verifications.length > 0 ? { verifications } : {}),
+    };
+  } else {
+    const emptyLedger = {
+      pricedEvents: [],
+      overall: emptyBreakdown(),
+      byFeature: {},
+      byModel: {},
+      outlierRuns: [],
+    };
+    const windowDays = opts.windowDays ?? 14;
+    const findings = runDetectors(scan, emptyLedger, [], catalog, windowDays);
 
-export class CandidateError extends Error {}
-
-// Only replace an existing entry. Its selection cannot change, so we need
-// just one scan and the proposal never becomes a filesystem path.
-export function recheckText(directory: string, input: unknown, thresholdBytes?: number) {
-  const proposal = replacement.safeParse(input)
-  if (!proposal.success) throw new CandidateError('Expected JSON with fingerprint, path and text.')
-  const { fingerprint, path, text } = proposal.data
-  const scan = discover(directory)
-  const before = assess(scan, thresholdBytes)
-  if (before.fingerprint !== fingerprint) {
-    throw new CandidateError('Stale audit. Repeat audit with the same directory and threshold.')
+    report = {
+      schemaVersion: "trimto.audit.v2",
+      generatedAt: new Date().toISOString(),
+      projectPath: root,
+      mode: "static_only",
+      windowDays,
+      scan,
+      overall: emptyLedger.overall,
+      byFeature: {},
+      byModel: {},
+      outlierRuns: [],
+      findings,
+      ...(verifications && verifications.length > 0 ? { verifications } : {}),
+    };
   }
-  const selected = scan.instructions.find(file => file.path === path)
-  if (!selected?.hash) throw new CandidateError('Choose a readable file listed by audit.')
-  const next = replaceText(selected, text)
-  if (!next) throw new CandidateError('Expected plain UTF-8 text up to 1 MiB.')
-  const instructions = scan.instructions.map(item => item === selected ? next : item)
-  return compare(before, assess({ ...scan, instructions }, thresholdBytes))
-}
 
-function compare(before: Audit, after: Audit) {
-  const paths = new Set([...before.files, ...after.files].map(file => file.path))
-  const changes = []
-  for (const path of paths) {
-    const old = before.files.find(file => file.path === path)
-    const next = after.files.find(file => file.path === path)
-    if (old && next && old.hash && old.hash === next.hash && old.issue === next.issue) continue
-    const change = !old ? 'added' : !next ? 'removed' :
-      old.hash === null || next.hash === null ? 'unresolved' :
-      old.hash === next.hash ? 'coverage' :
-      old.normalizedHash === next.normalizedHash ? 'format-only' : 'modified'
-    changes.push({
-      path, change, before: old?.state ?? null, after: next?.state ?? null,
-      deltaBytes: old?.startupBytes != null && next?.startupBytes != null
-        ? next.startupBytes - old.startupBytes : null,
-    })
-  }
-  const startupDelta = before.graphStartupBytes === null || after.graphStartupBytes === null
-    ? null : after.graphStartupBytes - before.graphStartupBytes
-  return { kind: 'trimto.recheck.v1', before, after, startupDelta, changes }
+  return opts.share ? redactAuditReport(report) : report;
 }

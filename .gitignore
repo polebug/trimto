@@ -1,38 +1,6 @@
-# Local materials and generated audits
-design/
-reports/
-research_notes/
-drafts/
-discussions/
-notes/
-private/
-.trimto/
-*.draft.md
-*.local.md
-*.jsonl
-*.log
-*.sqlite*
-*.db
-*.db-*
-
-# Development credentials and local configuration
-.env
-.env.*
-!.env.example
-.npmrc
-*.key
-*.pem
-*.p12
-.claude/
-.codex/
-.gemini/
-
-# Build, test and editor output
 node_modules/
 dist/
-coverage/
-*.tsbuildinfo
+.trimto/
 *.tgz
 .DS_Store
-.idea/
-.vscode/
+*.scratch.*

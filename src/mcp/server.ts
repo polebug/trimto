@@ -1,0 +1,301 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import * as readline from "node:readline";
+import { runAudit } from "../app/audit.js";
+import { loadBenchConfig } from "../bench/config.js";
+import { runBench } from "../bench/orchestrator.js";
+import { exportHtmlToPdf } from "../report/pdf.js";
+import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
+import { scanRepository } from "../scanner/index.js";
+
+interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+const TOOLS = [
+  {
+    name: "scan_repo",
+    description:
+      "Step 1 of every TrimTo audit: statically scan an AI engineering repository (TypeScript/JS & Python) to inventory LLM SDK callsites and discover existing telemetry/billing/log sources. Always call this FIRST and ask the user for permission to access/export discovered logs before calling audit_with_traces. Read-only; never reads .env secrets or queries remote services.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute or relative path to the target repository (defaults to cwd)." },
+      },
+    },
+  },
+  {
+    name: "discover_log_sources",
+    description:
+      "List all detected LLM telemetry/log sources in a repository (database usage tables, OpenTelemetry, Langfuse, PostHog, Helicone, local trace files) along with read-only, prompt-free export recipes. Always ask the user for explicit permission before executing any remote/database export.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target repository." },
+      },
+    },
+  },
+  {
+    name: "audit_with_traces",
+    description:
+      "Step 3 of a TrimTo audit (call AFTER scan_repo and the user log-access permission handshake): run a full Code × Runtime Trace cost-waste audit with tracesPath, or fall back to static-only analysis (omitting tracesPath) ONLY if the user declined log access or has no runtime usage data.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target repository." },
+        tracesPath: { type: "string", description: "Optional path to exported JSONL, CSV, OTel, Langfuse, or PostHog trace file." },
+        benchPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional paths to completed trimto bench result.json files or runs directories to merge into one unified final report.",
+        },
+        windowDays: { type: "number", description: "Rolling lookback window in days (default: inferred from traces or 14)." },
+        lang: { type: "string", enum: ["en", "zh"], description: "Report language (default: en)." },
+        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json)." },
+        share: { type: "boolean", description: "Redact private repo/file/feature identifiers for public sharing." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "inspect_callsite",
+    description:
+      "Inspect a specific LLM callsite (`file` and `line`) with surrounding source context, resolved model/prompt/tool/telemetry metadata, and matched findings to guide deep semantic code optimization.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target repository." },
+        file: { type: "string", description: "Repo-relative path to the source file." },
+        line: { type: "number", description: "1-indexed line number of the LLM callsite." },
+      },
+      required: ["path", "file", "line"],
+    },
+  },
+  {
+    name: "run_bench",
+    description:
+      "Execute an isolated Replay A/B cost-vs-quality benchmark defined in trimto.yaml and return a 4-tier verdict (IMPROVED, NEUTRAL_OR_TRADEOFF, REGRESSED, INCOMPLETE) with critical-case hard veto.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target repository." },
+        configPath: { type: "string", description: "Path to trimto.yaml (defaults to <path>/trimto.yaml)." },
+        outDir: { type: "string", description: "Optional output directory for bench artifacts." },
+      },
+      required: ["path"],
+    },
+  },
+];
+
+export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<string, unknown> | null> {
+  if (req.method === "notifications/initialized") return null;
+
+  const ok = (result: unknown) => ({ jsonrpc: "2.0", id: req.id ?? null, result });
+  const err = (code: number, message: string) => ({
+    jsonrpc: "2.0",
+    id: req.id ?? null,
+    error: { code, message },
+  });
+
+  if (req.method === "ping") return ok({});
+
+  if (req.method === "initialize") {
+    return ok({
+      protocolVersion: "2024-11-05",
+      capabilities: { tools: {} },
+      serverInfo: { name: "trimto", version: "0.1.0" },
+    });
+  }
+
+  if (req.method === "tools/list") {
+    return ok({ tools: TOOLS });
+  }
+
+  if (req.method === "tools/call") {
+    const params = req.params ?? {};
+    const toolName = String(params.name ?? "");
+    const args = (params.arguments ?? {}) as Record<string, unknown>;
+    try {
+      const payload = await executeMcpTool(toolName, args);
+      return ok({
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+      });
+    } catch (e) {
+      return ok({
+        isError: true,
+        content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }],
+      });
+    }
+  }
+
+  return err(-32601, `Method not found: ${req.method}`);
+}
+
+async function executeMcpTool(toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  const repoPath = resolve(typeof args.path === "string" && args.path ? args.path : process.cwd());
+
+  if (toolName === "scan_repo") {
+    const scan = scanRepository(repoPath);
+    const hasLogSources = scan.logSources.length > 0;
+    return {
+      projectPath: scan.projectPath,
+      filesScanned: scan.filesScanned,
+      callsiteCount: scan.callsites.length,
+      telemetryCoverage: {
+        instrumented: scan.callsites.filter((c) => c.hasTelemetry).length,
+        total: scan.callsites.length,
+      },
+      nextAction: hasLogSources
+        ? "ASK_USER_FOR_LOG_ACCESS"
+        : "ASK_USER_FOR_TRACES_OR_STATIC_FALLBACK",
+      guidance: hasLogSources
+        ? `Discovered ${scan.logSources.length} runtime telemetry/billing source(s). STOP and ask the user for explicit permission to access/export read-only numeric usage data from these sources first, then call audit_with_traces with tracesPath. Only fall back to static-only analysis (audit_with_traces without tracesPath) if the user declines or has no data.`
+        : "No built-in log/telemetry sinks detected in code. Ask the user if they have a provider/gateway usage CSV/JSONL export to pass to audit_with_traces; if not, proceed with static-only analysis (audit_with_traces without tracesPath).",
+      logSources: scan.logSources,
+      callsites: scan.callsites.map((c) => ({
+        file: c.file,
+        line: c.line,
+        sdk: c.sdk,
+        operation: c.operation,
+        modelId: c.modelId,
+        functionId: c.functionId,
+        surface: c.surface,
+        boundToolCount: c.boundToolCount,
+        usesDeferredTools: c.usesDeferredTools || c.usesCodeMode,
+        hasTelemetry: c.hasTelemetry,
+        hasCacheControl: c.hasCacheControl,
+        reasoningEffort: c.reasoningEffort,
+        maxSteps: c.maxSteps,
+      })),
+    };
+  }
+
+  if (toolName === "discover_log_sources") {
+    const scan = scanRepository(repoPath);
+    return {
+      projectPath: scan.projectPath,
+      permissionReminder:
+        "Never read .env secrets or query remote databases without explicit user approval. Show the user the exact read-only export recipe below and ask permission first.",
+      logSources: scan.logSources,
+    };
+  }
+
+  if (toolName === "audit_with_traces") {
+    const lang = args.lang === "zh" ? "zh" : "en";
+    const benchPaths = Array.isArray(args.benchPaths)
+      ? args.benchPaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : undefined;
+    const report = runAudit({
+      projectPath: repoPath,
+      tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
+      benchPaths,
+      windowDays: typeof args.windowDays === "number" ? args.windowDays : undefined,
+      share: Boolean(args.share),
+    });
+
+    let exportedPath: string | undefined;
+    if (typeof args.outPath === "string" && args.outPath.trim()) {
+      const out = resolve(args.outPath.trim());
+      if (out.endsWith(".pdf")) {
+        exportedPath = exportHtmlToPdf(renderAuditHtml(report, { lang, share: Boolean(args.share) }), out).outPath;
+      } else if (out.endsWith(".md")) {
+        const { writeFileSync, mkdirSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, renderAuditMarkdown(report, { lang, share: Boolean(args.share) }), "utf8");
+        exportedPath = out;
+      } else if (out.endsWith(".html")) {
+        const { writeFileSync, mkdirSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, renderAuditHtml(report, { lang, share: Boolean(args.share) }), "utf8");
+        exportedPath = out;
+      }
+    }
+
+    return {
+      mode: report.mode,
+      windowDays: report.windowDays,
+      overall: report.overall,
+      topFeatures: Object.entries(report.byFeature).slice(0, 15),
+      findings: report.findings,
+      logSources: report.scan.logSources,
+      exportedPath,
+    };
+  }
+
+  if (toolName === "inspect_callsite") {
+    const relFile = String(args.file ?? "");
+    const targetLine = Number(args.line ?? 1);
+    const report = runAudit({ projectPath: repoPath });
+    const matched = report.scan.callsites.find(
+      (c) => c.file === relFile && Math.abs(c.line - targetLine) <= 3,
+    );
+    const absFile = resolve(repoPath, relFile);
+    let excerpt = "";
+    try {
+      const lines = readFileSync(absFile, "utf8").split(/\r?\n/);
+      const start = Math.max(0, targetLine - 16);
+      const end = Math.min(lines.length, targetLine + 20);
+      excerpt = lines
+        .slice(start, end)
+        .map((l, idx) => `${String(start + idx + 1).padStart(4, " ")} | ${l}`)
+        .join("\n");
+    } catch {
+      excerpt = "(file unreadable)";
+    }
+    const relatedFindings = report.findings.filter((f) =>
+      f.codeRefs.some((r) => r.file === relFile && Math.abs(r.line - targetLine) <= 10),
+    );
+    return {
+      callsite: matched ?? null,
+      sourceExcerpt: excerpt,
+      relatedFindings,
+    };
+  }
+
+  if (toolName === "run_bench") {
+    const configPath = resolve(
+      typeof args.configPath === "string" && args.configPath ? args.configPath : resolve(repoPath, "trimto.yaml"),
+    );
+    const { config, cases } = loadBenchConfig(configPath);
+    const outDir =
+      typeof args.outDir === "string" && args.outDir ? resolve(args.outDir) : resolve(repoPath, ".trimto/runs");
+    const artifacts = await runBench({ projectPath: repoPath, config, cases, outDir });
+    return {
+      runId: artifacts.result.runId,
+      budgetTripped: artifacts.result.budgetTripped,
+      verdicts: artifacts.result.verdicts,
+      pdfPath: artifacts.pdfPath,
+      mdPath: artifacts.mdPath,
+    };
+  }
+
+  throw new Error(`Unknown tool: ${toolName}`);
+}
+
+export function startMcpServer(): void {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on("line", async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    try {
+      const req = JSON.parse(trimmed) as JsonRpcRequest;
+      const resp = await handleMcpRequest(req);
+      if (resp) {
+        process.stdout.write(`${JSON.stringify(resp)}\n`);
+      }
+    } catch (e) {
+      process.stdout.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: e instanceof Error ? e.message : "Parse error" },
+        })}\n`,
+      );
+    }
+  });
+}

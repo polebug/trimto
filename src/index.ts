@@ -1,0 +1,14 @@
+export * from "./core/types.js";
+export { loadPriceCatalog, priceEvent, resolveModelPrice, formatUsd, formatUsdCompact } from "./core/pricing.js";
+export { buildLedger } from "./core/ledger.js";
+export { evaluateVariantVerdict } from "./core/verdict.js";
+export { redactAuditReport, redactBenchResult } from "./core/redact.js";
+export { scanRepository } from "./scanner/index.js";
+export { loadTraces } from "./traces/index.js";
+export { runDetectors } from "./detectors/index.js";
+export { runAudit } from "./app/audit.js";
+export { runBench } from "./bench/orchestrator.js";
+export { loadBenchConfig, scaffoldBenchConfig } from "./bench/config.js";
+export { renderAuditHtml, renderAuditMarkdown } from "./report/render-audit.js";
+export { renderBenchHtml, renderBenchMarkdown } from "./report/render-bench.js";
+export { runBuiltInDemo } from "./demo/index.js";
