@@ -292,32 +292,87 @@ function variantDisplayName(s: BenchVariantSummary): string {
   return s.description ? s.description : s.name;
 }
 
+interface EffectiveRowEconomics {
+  readonly spendMicroUsd: number | null;
+  readonly afterRangeMicroUsd: [number, number] | null;
+  readonly savingsRangeMicroUsd: [number, number] | null;
+  readonly basis: "verified_calibrated" | "verified_sample" | "verified_blocked" | "estimated" | "none";
+  readonly basisLabel: string;
+  readonly pctOnlyLabel?: string;
+}
+
+function resolveEffectiveRowEconomics(
+  g: GroupedRootCause,
+  bound: BoundVerificationSummary,
+  lang: ReportLang,
+): EffectiveRowEconomics {
+  const zh = lang === "zh";
+  const spend = g.totalSpendMicroUsd;
+
+  if (bound.status === "verified_ship" && bound.approved.length > 0) {
+    const best = bound.approved[0];
+    const vd = best.rc.verdict;
+    const cal = vd.calibratedMonthly;
+    if (spend !== null && spend > 0 && cal) {
+      const [redLo, redHi] = cal.effectiveReductionPctRange;
+      const savLo = Math.min(spend, Math.round(spend * (redLo / 100)));
+      const savHi = Math.min(spend, Math.round(spend * (redHi / 100)));
+      const afterLo = Math.max(0, spend - savHi);
+      const afterHi = Math.max(0, spend - savLo);
+      const redTxt =
+        Math.abs(redHi - redLo) >= 1
+          ? `-${redLo.toFixed(0)}%–${redHi.toFixed(0)}%`
+          : `-${redHi.toFixed(0)}%`;
+      return {
+        spendMicroUsd: spend,
+        afterRangeMicroUsd: [afterLo, afterHi],
+        savingsRangeMicroUsd: [savLo, savHi],
+        basis: "verified_calibrated",
+        basisLabel: zh ? `实测校准 ${redTxt}` : `Verified ${redTxt}`,
+      };
+    }
+    if (vd.costPerPassedDeltaPct !== null) {
+      return {
+        spendMicroUsd: spend,
+        afterRangeMicroUsd: null,
+        savingsRangeMicroUsd: null,
+        basis: "verified_sample",
+        pctOnlyLabel: `${vd.costPerPassedDeltaPct.toFixed(1)}%`,
+        basisLabel: zh ? "样本实测" : "Sample bench",
+      };
+    }
+  }
+
+  if (bound.status === "verified_blocked") {
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: spend !== null ? [spend, spend] : null,
+      savingsRangeMicroUsd: spend !== null ? [0, 0] : null,
+      basis: "verified_blocked",
+      basisLabel: zh ? "实测拦截" : "Blocked",
+    };
+  }
+
+  const after = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
+  return {
+    spendMicroUsd: spend,
+    afterRangeMicroUsd: after,
+    savingsRangeMicroUsd: g.savingsRangeMicroUsd,
+    basis: g.savingsRangeMicroUsd ? "estimated" : "none",
+    basisLabel: g.savingsRangeMicroUsd ? (zh ? "理论估算" : "Estimated") : "",
+  };
+}
+
 function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportLang): {
   text: string;
-  measuredTag: string;
-  measuredSub: string;
   kind: "go" | "no" | "warn" | "none";
 } {
   const zh = lang === "zh";
-  if (bound.benches.length === 0) return { text: "", measuredTag: "", measuredSub: "", kind: "none" };
+  if (bound.benches.length === 0) return { text: "", kind: "none" };
 
   if (bound.approved.length > 0) {
     const best = bound.approved[0];
     const s = best.rc.summary;
-    const vd = best.rc.verdict;
-    const cal = vd.calibratedMonthly;
-    const pctStr = cal
-      ? `-${cal.effectiveReductionPctRange[0].toFixed(0)}%–${cal.effectiveReductionPctRange[1].toFixed(0)}%`
-      : vd.costPerPassedDeltaPct !== null
-        ? `${vd.costPerPassedDeltaPct.toFixed(1)}%`
-        : "";
-    const measuredSub = cal
-      ? zh
-        ? `月省 ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}`
-        : `save ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}/mo`
-      : zh
-        ? "样本单次"
-        : "sample/pass";
     const extraApproved =
       bound.approved.length > 1
         ? zh
@@ -331,20 +386,10 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
           : `; ${bound.rejected.length} rejected`
         : "";
     const featPrefix = bound.benches.length > 1 ? `${best.bench.feature}: ` : "";
-    const calPart = cal
-      ? zh
-        ? `，生产校准月省 ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}`
-        : `, prod-calibrated save ${formatSavingsRangeCompact(cal.savingsRangeMicroUsd)}/mo`
-      : "";
     const text = zh
-      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}${calPart}）${extraApproved}${rejPart}`
-      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal}${calPart})${extraApproved}${rejPart}`;
-    return {
-      text,
-      measuredTag: pctStr || (zh ? "可行" : "pass"),
-      measuredSub,
-      kind: "go",
-    };
+      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}）${extraApproved}${rejPart}`
+      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal})${extraApproved}${rejPart}`;
+    return { text, kind: "go" };
   }
 
   if (bound.tradeoffs.length > 0) {
@@ -353,7 +398,7 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
     const text = zh
       ? `实测待权衡：${variantDisplayName(s)}（${s.passed}/${s.total} 通过，${top.rc.verdict.reasons.map((r) => localizeReason(r, lang)).join("；")}）`
       : `Tradeoff: ${variantDisplayName(s)} (${s.passed}/${s.total} pass; ${top.rc.verdict.reasons.join("; ")})`;
-    return { text, measuredTag: zh ? "待权衡" : "tradeoff", measuredSub: "", kind: "warn" };
+    return { text, kind: "warn" };
   }
 
   const firstRej = bound.rejected[0];
@@ -363,7 +408,7 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
   const text = zh
     ? `实测拦截（${bound.rejected.length} 个候选均未通过）：${why}`
     : `Blocked (${bound.rejected.length} candidate(s) rejected): ${why}`;
-  return { text, measuredTag: zh ? "拦截" : "blocked", measuredSub: "", kind: "no" };
+  return { text, kind: "no" };
 }
 
 function conciseBenchReason(rc: RankedCandidate, baseline: BenchVariantSummary, lang: ReportLang): string {
@@ -501,17 +546,25 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
   if (allMajor.length > 0 || minorDirect.length > 0) {
     lines.push(
       zh
-        ? `| 编号 | 验证状态 | 根因与实测方案 | 涉及模块 | ${wDays}天花费 | 优化后预计 | 理论可省 | 回放实测 |`
-        : `| Ref | Status | Root Cause & Verification | Scope | ${wDays}d Spend | After Fix | Est. Savings | Bench Delta |`,
+        ? `| 编号 | 验证状态 | 根因与实测方案 | 涉及模块 | ${wDays}天花费 | 优化后花费 | 预计可省（${wDays}天） |`
+        : `| Ref | Status | Root Cause & Verification | Scope | ${wDays}d Spend | After Fix | Est. Savings (${wDays}d) |`,
     );
-    lines.push("|---|---|---|---|---:|---:|---:|---:|");
+    lines.push("|---|---|---|---|---:|---:|---:|");
     for (const g of allMajor) {
       const bound = byRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
+      const eff = resolveEffectiveRowEconomics(g, bound, lang);
       const titleCell = vLine.text ? `**${escapeMd(g.title)}**<br/>${escapeMd(vLine.text)}` : `**${escapeMd(g.title)}**`;
-      const benchCell = vLine.measuredTag || (bound.status === "no_replay" ? (zh ? "无需" : "n/a") : zh ? "待测" : "pending");
+      const savCell =
+        eff.basis === "verified_blocked"
+          ? `$0 (${eff.basisLabel})`
+          : eff.savingsRangeMicroUsd
+            ? `**${fmtRangeTuple(eff.savingsRangeMicroUsd)}** (${eff.basisLabel})`
+            : eff.pctOnlyLabel
+              ? `**${eff.pctOnlyLabel}** (${eff.basisLabel})`
+              : "—";
       lines.push(
-        `| ${g.refNum} | ${statusLabel(bound.status, lang)} | ${titleCell} | \`${escapeMd(scopePreview(g.features))}\` | ${fmtSpendCompactNum(g.totalSpendMicroUsd)} | ${fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd))} | **${fmtRangeTuple(g.savingsRangeMicroUsd)}** | ${benchCell} |`,
+        `| ${g.refNum} | ${statusLabel(bound.status, lang)} | ${titleCell} | \`${escapeMd(scopePreview(g.features))}\` | ${fmtSpendCompactNum(eff.spendMicroUsd)} | ${fmtRangeTuple(eff.afterRangeMicroUsd)} | ${savCell} |`,
       );
     }
     if (minorDirect.length > 0) {
@@ -521,7 +574,7 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
         minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[1] ?? 0), 0),
       ];
       lines.push(
-        `| ${zh ? "长尾" : "Minor"} | — | ${zh ? `${minorDirect.length} 项低影响问题（合计 <1%）` : `${minorDirect.length} low-impact items (<1% of spend)`} | — | ${formatUsdCompact(mSpend)} | ${fmtRangeTuple(calcAfterFixTuple(mSpend, mSav))} | ${fmtRangeTuple(mSav)} | — |`,
+        `| ${zh ? "长尾" : "Minor"} | — | ${zh ? `${minorDirect.length} 项低影响问题（合计 <1%）` : `${minorDirect.length} low-impact items (<1% of spend)`} | — | ${formatUsdCompact(mSpend)} | ${fmtRangeTuple(calcAfterFixTuple(mSpend, mSav))} | ${fmtRangeTuple(mSav)} (${zh ? "理论估算" : "Estimated"}) |`,
       );
     }
     lines.push("");
@@ -693,6 +746,7 @@ function renderCostBarSvg(buckets: CostBucketRow[], lang: ReportLang): string {
 
 function renderImpactSvg(
   allMajor: GroupedRootCause[],
+  byRef: Map<string, BoundVerificationSummary>,
   windowDays: number,
   lang: ReportLang,
 ): string {
@@ -703,9 +757,9 @@ function renderImpactSvg(
   if (priced.length === 0) return "";
 
   const maxSpend = Math.max(...priced.map((g) => g.totalSpendMicroUsd ?? 0), 1);
-  const labelW = 245;
-  const barW = 275;
-  const rightW = 300;
+  const labelW = 235;
+  const barW = 260;
+  const rightW = 325;
   const W = labelW + barW + rightW;
   const rowH = 28;
   const H = priced.length * rowH + 26;
@@ -713,8 +767,10 @@ function renderImpactSvg(
   const rows = priced
     .map((g, idx) => {
       const y = 22 + idx * rowH;
+      const bound = byRef.get(g.refNum)!;
+      const eff = resolveEffectiveRowEconomics(g, bound, lang);
       const spend = g.totalSpendMicroUsd ?? 0;
-      const afterTuple = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
+      const afterTuple = eff.afterRangeMicroUsd;
       const afterLo = afterTuple ? afterTuple[0] : spend;
       const afterHi = afterTuple ? afterTuple[1] : spend;
 
@@ -724,8 +780,21 @@ function renderImpactSvg(
       const rangeW = Math.max(0, afterHiW - afterLoW);
       const minSavW = Math.max(0, spendW - afterHiW);
 
-      const maxLen = zh ? 16 : 30;
+      const maxLen = zh ? 15 : 28;
       const short = g.title.length > maxLen ? `${g.title.slice(0, maxLen - 1)}…` : g.title;
+      const tag =
+        eff.basis === "verified_calibrated"
+          ? zh
+            ? "实测省 "
+            : "verified −"
+          : eff.basis === "verified_blocked"
+            ? zh
+              ? "已拦截 "
+              : "blocked "
+            : zh
+              ? "估算省 "
+              : "est. −";
+      const savFill = eff.basis === "verified_blocked" ? "#b91c1c" : "#15803d";
       return `
       <g transform="translate(0,${y})">
         <text x="0" y="13" class="svg-label">${escapeHtml(g.refNum)} · ${escapeHtml(short)}</text>
@@ -733,22 +802,22 @@ function renderImpactSvg(
         ${afterLoW > 0 ? `<rect x="${labelW}" y="3" width="${afterLoW.toFixed(1)}" height="11" rx="2" fill="#52525b" />` : ""}
         ${rangeW > 0 ? `<rect x="${(labelW + afterLoW).toFixed(1)}" y="3" width="${rangeW.toFixed(1)}" height="11" fill="#cbd5e1" />` : ""}
         ${minSavW > 0 ? `<rect x="${(labelW + afterHiW).toFixed(1)}" y="3" width="${minSavW.toFixed(1)}" height="11" rx="2" fill="#15803d" />` : ""}
-        <text x="${labelW + barW + 10}" y="13" class="svg-val">${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="#15803d" font-weight="700">(${zh ? "省 " : "−"}${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))})</tspan></text>
+        <text x="${labelW + barW + 10}" y="13" class="svg-val">${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="${savFill}" font-weight="700">(${tag}${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))})</tspan></text>
       </g>`;
     })
     .join("");
 
   return `
   <div class="chart-block">
-    <div class="chart-title">${zh ? `全仓主要优化项：${windowDays}天累计花费 → 优化后理论区间` : `Top Optimization Opportunities — ${windowDays}d Spend vs. Post-Fix Range`}</div>
+    <div class="chart-title">${zh ? `全仓主要优化项：${windowDays}天花费 → 优化后花费区间（已实测项优先采用校准值）` : `Top Optimization Opportunities — ${windowDays}d Spend vs. Post-Fix Range (Verified Where Tested)`}</div>
     <svg viewBox="0 0 ${W} ${H}" class="impact-svg" role="img" aria-label="Before and after spend breakdown">
       <g transform="translate(${labelW}, 9)">
         <rect x="0" y="-7" width="9" height="9" rx="2" fill="#52525b" />
-        <text x="13" y="1" class="svg-sub">${zh ? "理论优化后下界" : "After fix (min)"}</text>
-        <rect x="115" y="-7" width="9" height="9" rx="2" fill="#cbd5e1" />
-        <text x="128" y="1" class="svg-sub">${zh ? "可省弹性区间" : "Savings range"}</text>
-        <rect x="230" y="-7" width="9" height="9" rx="2" fill="#15803d" />
-        <text x="243" y="1" class="svg-sub">${zh ? "理论保底可省" : "Est. min savings"}</text>
+        <text x="13" y="1" class="svg-sub">${zh ? "优化后下界" : "After fix (min)"}</text>
+        <rect x="105" y="-7" width="9" height="9" rx="2" fill="#cbd5e1" />
+        <text x="118" y="1" class="svg-sub">${zh ? "可省弹性区间" : "Savings range"}</text>
+        <rect x="215" y="-7" width="9" height="9" rx="2" fill="#15803d" />
+        <text x="228" y="1" class="svg-sub">${zh ? "保底可省" : "Min savings"}</text>
       </g>
       ${rows}
     </svg>
@@ -1012,14 +1081,15 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     })
     .join("");
 
-  // 2. ONE Unified Optimization & Verification Summary Table
+  // 2. ONE Unified Optimization & Verification Summary Table (single consistent window + verified vs estimated provenance)
   const isFull = report.mode === "full";
   const unifiedRowsHtml = [
     ...allMajor.map((g) => {
       const bound = byRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
-      const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
-      const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
+      const eff = resolveEffectiveRowEconomics(g, bound, lang);
+      const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
+      const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
       const vSubHtml = vLine.text
         ? `<div class="vrow-note ${vLine.kind === "go" ? "vrow-go" : vLine.kind === "no" ? "vrow-no" : "vrow-warn"}">${escapeHtml(vLine.text)}</div>`
         : "";
@@ -1031,32 +1101,36 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         afterStr !== "—"
           ? `<strong class="nw" style="color:#18181b;">${escapeHtml(afterStr)}</strong>`
           : '<span class="muted">—</span>';
-      const benchCellHtml =
-        vLine.kind === "go"
-          ? `<div class="sav nw"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs nw">${escapeHtml(vLine.measuredSub || (zh ? "样本单次" : "sample/pass"))}</div>`
-          : vLine.kind === "no"
-            ? `<div class="bad nw">${escapeHtml(vLine.measuredTag)}</div>`
-            : vLine.kind === "warn"
-              ? `<div class="vrow-warn nw"><strong>${escapeHtml(vLine.measuredTag)}</strong></div>`
-              : bound.status === "no_replay"
-                ? `<span class="muted">${zh ? "无需" : "n/a"}</span>`
-                : `<span class="muted">${zh ? "待测" : "pending"}</span>`;
+      const savingsCellHtml = (() => {
+        if (eff.basis === "verified_calibrated" && eff.savingsRangeMicroUsd) {
+          return `<div class="sav nw"><strong>${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))}</strong></div><div class="muted-xs nw" style="color:#15803d;">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        if (eff.basis === "verified_sample" && eff.pctOnlyLabel) {
+          return `<div class="sav nw"><strong>${escapeHtml(eff.pctOnlyLabel)}</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        if (eff.basis === "verified_blocked") {
+          return `<div class="bad nw"><strong>$0</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        if (eff.savingsRangeMicroUsd) {
+          return `<div class="sav nw"><strong>${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))}</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        return '<span class="muted">—</span>';
+      })();
 
       return `
       <tr>
-        <td class="nw" style="width:4%;"><strong>${escapeHtml(g.refNum)}</strong></td>
-        <td class="nw" style="width:10%;">${statusBadgeHtml(bound.status, lang)}</td>
-        <td style="width:${isFull ? "31%" : "53%"};">
+        <td class="nw" style="width:4.5%;"><strong>${escapeHtml(g.refNum)}</strong></td>
+        <td class="nw" style="width:10.5%;">${statusBadgeHtml(bound.status, lang)}</td>
+        <td style="width:${isFull ? "39%" : "53%"};">
           <div><strong>${renderInlineHtml(g.title)}</strong></div>
           ${vSubHtml}
         </td>
-        <td class="scope-col" style="width:${isFull ? "11%" : "14%"};"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
+        <td class="scope-col" style="width:${isFull ? "12%" : "14%"};"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
         ${
           isFull
-            ? `<td class="num nw" style="width:8.5%;">${spendCellHtml}</td>
-        <td class="num nw" style="width:12.5%;">${afterCellHtml}</td>
-        <td class="num nw" style="width:11.5%;"><strong class="sav">${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))}</strong></td>
-        <td class="num" style="width:11.5%;">${benchCellHtml}</td>`
+            ? `<td class="num nw" style="width:9.5%;">${spendCellHtml}</td>
+        <td class="num nw" style="width:12%;">${afterCellHtml}</td>
+        <td class="num" style="width:12.5%;">${savingsCellHtml}</td>`
             : `<td class="nw" style="width:9%;">${severityPill(g.severity)}</td><td class="num" style="width:8%;">${groupHitCount(g, isFull)}</td>`
         }
       </tr>`;
@@ -1076,8 +1150,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
               <td class="muted">—</td>
               <td class="num nw muted">${escapeHtml(formatUsdCompact(mSpend))}</td>
               <td class="num nw muted">${escapeHtml(fmtRangeTuple(calcAfterFixTuple(mSpend, mSav)))}</td>
-              <td class="num nw muted">${escapeHtml(fmtRangeTuple(mSav))}</td>
-              <td class="num muted">—</td>
+              <td class="num nw muted"><div>${escapeHtml(fmtRangeTuple(mSav))}</div><div class="muted-xs">${zh ? "理论估算" : "Estimated"}</div></td>
             </tr>`,
           ];
         })()
@@ -1086,8 +1159,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
 
   const statusLegendHtml = `<p class="static-note">${
     zh
-      ? `<strong>状态说明：</strong>「已实测 · 可行 / 拦截」表示已针对该诊断项运行 <code>trimto bench</code> 真实回放并给出通过或拦截结论；「待实测」为理论可行但改动上下文/提示词/模型需回放验证的方案；「无需回放」为不改模型行为的纯代码链路修复（如删重复重试、补埋点），跑单测或上线看日志即可。`
-      : `<strong>Status legend:</strong> <code>VERIFIED · SHIP / BLOCKED</code> reflects live <code>trimto bench</code> replay against that exact finding; <code>UNVERIFIED</code> items alter context, prompts, or models and need replay before rollout; <code>NO REPLAY</code> items are pure plumbing (telemetry, duplicate retries) that do not alter model behavior.`
+      ? `<strong>口径说明：</strong>全表花费与可省金额均统一为 <strong>${wDays} 天</strong>窗口；凡已通过 <code>trimto bench</code> 实测验证的条目，表中的「优化后花费」与「预计可省」均已直接更新为<strong>实测校准值</strong>（下方标注「实测校准 -X%」），尚未回放的条目保留「理论估算」标注。30 天月度折算详见第 3 节各项「(4) 实测回放验收」。`
+      : `<strong>Accounting note:</strong> All spend and savings columns use the same <strong>${wDays}-day</strong> window. Verified items display <strong>trace-calibrated bench values</strong> in-place (tagged <code>Verified -X%</code>); unverified items keep static/trace estimates (tagged <code>Estimated</code>). 30-day annualized projections appear inside each finding's Section (4).`
   }</p>`;
 
   // Optional secondary table ONLY if extra exploratory benchmarks aren't bound to any 3.1-3.N finding
@@ -1161,10 +1234,13 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const dossiersHtml = allMajor
     .map((g, gIdx) => {
       const bound = byRef.get(g.refNum)!;
+      const eff = resolveEffectiveRowEconomics(g, bound, lang);
       const isVerify = g.verificationGate === "replay_required";
-      const spendStr = fmtSpendCompactNum(g.totalSpendMicroUsd);
-      const afterStr = fmtRangeTuple(calcAfterFixTuple(g.totalSpendMicroUsd, g.savingsRangeMicroUsd));
-      const savStr = fmtRangeTuple(g.savingsRangeMicroUsd);
+      const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
+      const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
+      const savStr = eff.savingsRangeMicroUsd
+        ? fmtRangeTuple(eff.savingsRangeMicroUsd)
+        : eff.pctOnlyLabel ?? "—";
       const hasMoney = spendStr !== "—" || savStr !== "—";
       const steps = g.steps.length > 0 ? g.steps : collectUniqueSteps(g.findings);
       const codeHint = g.findings.find((f) => f.remediation.codeHint)?.remediation.codeHint;
@@ -1222,12 +1298,28 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
               ? "rv-verify"
               : "rv-infra";
 
+      const savRailLabel =
+        eff.basis === "verified_calibrated"
+          ? zh
+            ? `实测可省（${wDays}天）`
+            : `Verified Save (${wDays}d)`
+          : eff.basis === "verified_sample"
+            ? zh
+              ? "样本实测降幅"
+              : "Sample Bench"
+            : eff.basis === "verified_blocked"
+              ? zh
+                ? "实测结论"
+                : "Bench Result"
+              : zh
+                ? `理论估算可省（${wDays}天）`
+                : `Est. Savings (${wDays}d)`;
       const railMetaHtml = hasMoney
         ? `<div class="rail-meta">
             <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
-            <div><span class="rk">${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}</span><span class="rv rail-num">${escapeHtml(spendStr)}</span></div>
-            <div><span class="rk">${zh ? "优化后预计" : "After Fix"}</span><span class="rv">${escapeHtml(afterStr)}</span></div>
-            <div><span class="rk">${zh ? "理论可省" : "Est. Savings"}</span><span class="rv rail-num sav">${escapeHtml(savStr)}</span></div>
+            ${spendStr !== "—" ? `<div><span class="rk">${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}</span><span class="rv rail-num">${escapeHtml(spendStr)}</span></div>` : ""}
+            ${afterStr !== "—" ? `<div><span class="rk">${zh ? "优化后花费" : "After Fix"}</span><span class="rv">${escapeHtml(afterStr)}</span></div>` : ""}
+            <div><span class="rk">${escapeHtml(savRailLabel)}</span><span class="rv rail-num ${eff.basis === "verified_blocked" ? "bad" : "sav"}">${escapeHtml(eff.basis === "verified_blocked" ? "$0" : savStr)}</span></div>
           </div>`
         : `<div class="rail-meta">
             <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
@@ -1800,7 +1892,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   <h2 class="${report.mode === "full" ? "section-page-break" : ""}">${
     zh ? "2. 全部优化项与验证结论" : "2. Optimization & Verification Summary"
   }</h2>
-  ${renderImpactSvg(allMajor, wDays, lang)}
+  ${renderImpactSvg(allMajor, byRef, wDays, lang)}
 
   ${
     unifiedRowsHtml
@@ -1813,7 +1905,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         <th>${zh ? "涉及模块" : "Scope"}</th>
         ${
           isFull
-            ? `<th class="num nw">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? "理论可省" : "Est. Savings"}</th><th class="num nw">${zh ? "回放实测" : "Bench Delta"}</th>`
+            ? `<th class="num nw">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? `预计可省（${wDays}天）` : `Est. Savings (${wDays}d)`}</th>`
             : `<th>${zh ? "等级" : "Sev."}</th><th class="num">${zh ? "命中处" : "Hits"}</th>`
         }
       </tr>
