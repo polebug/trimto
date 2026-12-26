@@ -22,6 +22,7 @@ import {
 import {
   type RankedCandidate,
   buildDecisionSummaryLine,
+  formatCalibrationFlag,
   formatSavingsRangeCompact,
   localizeReason,
   rankCandidates,
@@ -814,20 +815,6 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
   const ranked = rankCandidates(v);
   const orderedSummaries = [v.baseline, ...ranked.map((r) => r.summary)];
 
-  const decItemsHtml = ranked
-    .map((rc) => {
-      const isGo = rc.verdict.verdict === "IMPROVED";
-      const line = buildDecisionSummaryLine(rc, v.baseline, lang);
-      const labelHtml = rc.summary.description
-        ? `<strong>${escapeHtml(rc.summary.description)}</strong> <code class="muted-code">${escapeHtml(rc.summary.name)} · ${escapeHtml(rc.summary.modelLabel)}</code>`
-        : `<strong>${escapeHtml(rc.summary.name)}</strong> <code class="muted-code">${escapeHtml(rc.summary.modelLabel)}</code>`;
-      return `<div class="vdec-item ${isGo ? "vdec-go" : "vdec-no"}">
-        <div class="vdec-head">${verdictPill(rc.verdict.verdict, lang)} ${labelHtml}</div>
-        <div class="vdec-body">${escapeHtml(line)}</div>
-      </div>`;
-    })
-    .join("");
-
   const compareRowsHtml = orderedSummaries
     .map((s, idx) => {
       const isBase = idx === 0;
@@ -860,12 +847,17 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
         vd?.costPerPassedDeltaPct !== null && vd?.costPerPassedDeltaPct !== undefined
           ? ` <span class="${vd.verdict === "REGRESSED" && vd.costPerPassedDeltaPct < 0 ? "muted" : vd.costPerPassedDeltaPct < 0 ? "sav" : "bad"}">(${vd.costPerPassedDeltaPct >= 0 ? "+" : ""}${vd.costPerPassedDeltaPct.toFixed(1)}%)</span>`
           : "";
+      const nonPassReasonHtml =
+        vd && vd.verdict !== "IMPROVED" && vd.reasons.length > 0
+          ? `<div class="muted-xs ${vd.verdict === "REGRESSED" ? "bad" : "vrow-warn"}" style="margin-top:2px;">${escapeHtml(vd.reasons.map((r) => localizeReason(r, lang)).join(zh ? "；" : "; "))}</div>`
+          : "";
       return `
       <tr class="${vd?.verdict === "REGRESSED" ? "row-muted" : ""}">
         <td class="nw">${isBase ? `<span class="badge b-low">${zh ? "现网基线" : "BASELINE"}</span>` : verdictPill(vd?.verdict ?? "INCOMPLETE", lang)}</td>
         <td>
           <div><strong>${escapeHtml(variantDisplayName(s))}</strong></div>
           <div class="muted-xs"><code>${formatBreakableCode(s.name)}</code> · <code>${formatBreakableCode(s.modelLabel)}</code></div>
+          ${nonPassReasonHtml}
         </td>
         <td class="num">
           <div>${s.passed}/${s.total}</div>
@@ -880,6 +872,20 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
       </tr>`;
     })
     .join("");
+
+  // Collect deduplicated calibration notes once for this bench block
+  const calSourceVerdict =
+    ranked.find((rc) => rc.verdict.verdict === "IMPROVED")?.verdict ?? ranked[0]?.verdict;
+  const rawFlags = calSourceVerdict?.calibratedMonthly?.flags ?? calSourceVerdict?.calibrationFlags ?? [];
+  const calFlags = rawFlags.filter((f) => !(f === "UNANCHORED" && calSourceVerdict?.verdict === "REGRESSED"));
+  const calNoteHtml =
+    calFlags.length > 0
+      ? `<div class="muted-xs" style="margin:4px 0 8px;">${zh ? "校准说明：" : "Calibration: "}${escapeHtml(
+          calFlags
+            .map((f) => formatCalibrationFlag(f, calSourceVerdict?.calibratedMonthly?.sampleSkewRatio ?? null, lang))
+            .join(" · "),
+        )}</div>`
+      : "";
 
   const baseByCase = new Map(v.baseline.outcomes.map((o) => [o.caseId, o]));
   const caseIds = v.baseline.outcomes.map((o) => ({ id: o.caseId, critical: o.critical }));
@@ -942,7 +948,6 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
         <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${escapeHtml(calMeta)}
       </span>
     </div>
-    <div class="vdec-list">${decItemsHtml}</div>
     <table class="ev-table">
       <thead>
         <tr>
@@ -954,6 +959,7 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
       </thead>
       <tbody>${compareRowsHtml}</tbody>
     </table>
+    ${calNoteHtml}
     ${
       matrixRowsHtml
         ? `<table class="ev-table case-matrix-table">
