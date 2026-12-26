@@ -1025,33 +1025,38 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         : "";
       const spendCellHtml =
         spendStr !== "—"
-          ? `<div>${escapeHtml(spendStr)}</div>${afterStr !== "—" ? `<div class="muted-xs">${zh ? "优化后" : "after"} ${escapeHtml(afterStr)}</div>` : ""}`
+          ? `<span class="nw" style="color:#52525b;">${escapeHtml(spendStr)}</span>`
+          : '<span class="muted">—</span>';
+      const afterCellHtml =
+        afterStr !== "—"
+          ? `<strong class="nw" style="color:#18181b;">${escapeHtml(afterStr)}</strong>`
           : '<span class="muted">—</span>';
       const benchCellHtml =
         vLine.kind === "go"
-          ? `<div class="sav"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs">${escapeHtml(vLine.measuredSub || (zh ? "样本单次" : "sample/pass"))}</div>`
+          ? `<div class="sav nw"><strong>${escapeHtml(vLine.measuredTag)}</strong></div><div class="muted-xs nw">${escapeHtml(vLine.measuredSub || (zh ? "样本单次" : "sample/pass"))}</div>`
           : vLine.kind === "no"
-            ? `<div class="bad">${escapeHtml(vLine.measuredTag)}</div>`
+            ? `<div class="bad nw">${escapeHtml(vLine.measuredTag)}</div>`
             : vLine.kind === "warn"
-              ? `<div class="vrow-warn"><strong>${escapeHtml(vLine.measuredTag)}</strong></div>`
+              ? `<div class="vrow-warn nw"><strong>${escapeHtml(vLine.measuredTag)}</strong></div>`
               : bound.status === "no_replay"
                 ? `<span class="muted">${zh ? "无需" : "n/a"}</span>`
                 : `<span class="muted">${zh ? "待测" : "pending"}</span>`;
 
       return `
       <tr>
-        <td class="nw" style="width:5%;"><strong>${escapeHtml(g.refNum)}</strong></td>
-        <td class="nw" style="width:11%;">${statusBadgeHtml(bound.status, lang)}</td>
-        <td style="width:${isFull ? "41%" : "53%"};">
+        <td class="nw" style="width:4%;"><strong>${escapeHtml(g.refNum)}</strong></td>
+        <td class="nw" style="width:10%;">${statusBadgeHtml(bound.status, lang)}</td>
+        <td style="width:${isFull ? "31%" : "53%"};">
           <div><strong>${renderInlineHtml(g.title)}</strong></div>
           ${vSubHtml}
         </td>
-        <td class="scope-col" style="width:14%;"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
+        <td class="scope-col" style="width:${isFull ? "11%" : "14%"};"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
         ${
           isFull
-            ? `<td class="num" style="width:10%;">${spendCellHtml}</td>
-        <td class="num" style="width:10%;"><strong class="sav">${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))}</strong></td>
-        <td class="num" style="width:9%;">${benchCellHtml}</td>`
+            ? `<td class="num nw" style="width:8.5%;">${spendCellHtml}</td>
+        <td class="num nw" style="width:12.5%;">${afterCellHtml}</td>
+        <td class="num nw" style="width:11.5%;"><strong class="sav">${escapeHtml(fmtRangeTuple(g.savingsRangeMicroUsd))}</strong></td>
+        <td class="num" style="width:11.5%;">${benchCellHtml}</td>`
             : `<td class="nw" style="width:9%;">${severityPill(g.severity)}</td><td class="num" style="width:8%;">${groupHitCount(g, isFull)}</td>`
         }
       </tr>`;
@@ -1069,8 +1074,9 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
               <td class="nw muted">—</td>
               <td class="muted">${zh ? `${minorDirect.length} 项低影响问题（合计占总花费 <1%）` : `${minorDirect.length} low-impact items (<1% of total spend)`}</td>
               <td class="muted">—</td>
-              <td class="num muted"><div>${escapeHtml(formatUsdCompact(mSpend))}</div><div class="muted-xs">${zh ? "优化后" : "after"} ${escapeHtml(fmtRangeTuple(calcAfterFixTuple(mSpend, mSav)))}</div></td>
-              <td class="num muted">${escapeHtml(fmtRangeTuple(mSav))}</td>
+              <td class="num nw muted">${escapeHtml(formatUsdCompact(mSpend))}</td>
+              <td class="num nw muted">${escapeHtml(fmtRangeTuple(calcAfterFixTuple(mSpend, mSav)))}</td>
+              <td class="num nw muted">${escapeHtml(fmtRangeTuple(mSav))}</td>
               <td class="num muted">—</td>
             </tr>`,
           ];
@@ -1807,7 +1813,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         <th>${zh ? "涉及模块" : "Scope"}</th>
         ${
           isFull
-            ? `<th class="num">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num">${zh ? "理论可省" : "Est. Savings"}</th><th class="num">${zh ? "回放实测" : "Bench Delta"}</th>`
+            ? `<th class="num nw">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? "理论可省" : "Est. Savings"}</th><th class="num nw">${zh ? "回放实测" : "Bench Delta"}</th>`
             : `<th>${zh ? "等级" : "Sev."}</th><th class="num">${zh ? "命中处" : "Hits"}</th>`
         }
       </tr>
