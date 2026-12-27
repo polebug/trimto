@@ -1,0 +1,424 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+import { ensureTrimtoDir } from "../core/trimto-dir.js";
+import type { RepoScanResult } from "../core/types.js";
+import type { ReportLang } from "../report/explain.js";
+
+export type AgentCliKind = "claude" | "codex" | "agy";
+export type AgentSessionMode = "audit" | "fix" | "compare";
+
+export interface TrimtoUserConfig {
+  defaultAgent?: AgentCliKind;
+}
+
+export interface DetectedAgent {
+  readonly kind: AgentCliKind;
+  readonly binary: string;
+}
+
+export interface AgentSessionSpec {
+  readonly agent: AgentCliKind;
+  readonly binary: string;
+  readonly command: string;
+  readonly args: string[];
+  readonly cwd: string;
+  readonly mcpMode: "inline_flag" | "registered_cli";
+  readonly mcpConfigPath?: string;
+  readonly kickoffPrompt: string;
+  readonly cleanup: () => void;
+}
+
+const USER_CONFIG_PATH = join(homedir(), ".config", "trimto", "config.json");
+
+export function loadUserConfig(configPath: string = USER_CONFIG_PATH): TrimtoUserConfig {
+  try {
+    if (!existsSync(configPath)) return {};
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<TrimtoUserConfig>;
+    if (
+      parsed.defaultAgent === "claude" ||
+      parsed.defaultAgent === "codex" ||
+      parsed.defaultAgent === "agy"
+    ) {
+      return { defaultAgent: parsed.defaultAgent };
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUserConfig(cfg: TrimtoUserConfig, configPath: string = USER_CONFIG_PATH): void {
+  mkdirSync(dirname(configPath), { recursive: true });
+  writeFileSync(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+}
+
+export function findBinaryOnPath(bin: string): string | null {
+  const probe = process.platform === "win32" ? "where" : "which";
+  const res = spawnSync(probe, [bin], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  if (res.status !== 0) return null;
+  const first = (res.stdout ?? "").trim().split(/\r?\n/)[0]?.trim();
+  return first || null;
+}
+
+export function detectInstalledAgents(): DetectedAgent[] {
+  const order: AgentCliKind[] = ["claude", "codex", "agy"];
+  const found: DetectedAgent[] = [];
+  for (const kind of order) {
+    const bin = findBinaryOnPath(kind);
+    if (bin) found.push({ kind, binary: bin });
+  }
+  return found;
+}
+
+export function resolveTrimtoCliEntry(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../cli/index.js"),
+    resolve(here, "../../dist/src/cli/index.js"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return resolve(process.argv[1] ?? "trimto");
+}
+
+export function loadBundledSkillPrompt(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    resolve(here, "../skills/trimto/SKILL.md"),
+    resolve(here, "../../src/skills/trimto/SKILL.md"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) return readFileSync(c, "utf8");
+  }
+  return "";
+}
+
+export async function resolveAgentSelection(opts: {
+  readonly requestedAgent?: string;
+  readonly detected?: DetectedAgent[];
+  readonly interactive?: boolean;
+  readonly configPath?: string;
+}): Promise<DetectedAgent | null> {
+  const detected = opts.detected ?? detectInstalledAgents();
+  if (opts.requestedAgent) {
+    const norm = opts.requestedAgent.toLowerCase();
+    if (norm !== "claude" && norm !== "codex" && norm !== "agy") {
+      throw new Error(`Unsupported --agent "${opts.requestedAgent}". Choose one of: claude, codex, agy.`);
+    }
+    const match = detected.find((d) => d.kind === norm);
+    if (!match) {
+      throw new Error(`Agent CLI "${norm}" was not found on PATH. Install it first or pass another --agent.`);
+    }
+    return match;
+  }
+
+  if (detected.length === 0) return null;
+  if (detected.length === 1) return detected[0];
+
+  const cfg = loadUserConfig(opts.configPath);
+  if (cfg.defaultAgent) {
+    const saved = detected.find((d) => d.kind === cfg.defaultAgent);
+    if (saved) return saved;
+  }
+
+  const isTty = opts.interactive ?? (Boolean(process.stdin.isTTY) && Boolean(process.stdout.isTTY));
+  if (!isTty) return detected[0];
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    process.stdout.write("\nDetected local AI coding agents:\n");
+    detected.forEach((d, idx) => {
+      process.stdout.write(`  [${idx + 1}] ${d.kind} (${d.binary})\n`);
+    });
+    const ans = (
+      await rl.question(
+        `\nSelect default agent [1-${detected.length}] (saved to ~/.config/trimto/config.json; override anytime with --agent): `,
+      )
+    ).trim();
+    const num = Number(ans);
+    const chosen =
+      Number.isInteger(num) && num >= 1 && num <= detected.length ? detected[num - 1] : detected[0];
+    saveUserConfig({ ...cfg, defaultAgent: chosen.kind }, opts.configPath);
+    return chosen;
+  } finally {
+    rl.close();
+  }
+}
+
+export function ensureCliMcpRegistered(agent: AgentCliKind, cliEntryPath: string): {
+  readonly registered: boolean;
+  readonly note?: string;
+} {
+  if (agent === "claude") {
+    return { registered: true, note: "wired inline via --mcp-config" };
+  }
+  const mcpArgs = [cliEntryPath, "mcp"];
+  if (agent === "codex") {
+    try {
+      const list = execFileSync("codex", ["mcp", "list"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (/\btrimto\b/.test(list)) {
+        return { registered: true, note: "already registered in codex" };
+      }
+    } catch {
+      // Fall through to add
+    }
+    try {
+      execFileSync("codex", ["mcp", "add", "trimto", "--", process.execPath, ...mcpArgs], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { registered: true, note: "auto-registered via codex mcp add" };
+    } catch (e) {
+      return {
+        registered: false,
+        note: `auto-register failed (${e instanceof Error ? e.message : String(e)})`,
+      };
+    }
+  }
+  if (agent === "agy") {
+    try {
+      const list = execFileSync("agy", ["mcp", "list"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (/\btrimto\b/.test(list)) {
+        return { registered: true, note: "already registered in agy" };
+      }
+    } catch {
+      // Fall through to add
+    }
+    try {
+      execFileSync("agy", ["mcp", "add", "trimto", "--", process.execPath, ...mcpArgs], {
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { registered: true, note: "auto-registered via agy mcp add" };
+    } catch (e) {
+      return {
+        registered: false,
+        note: `auto-register failed (${e instanceof Error ? e.message : String(e)})`,
+      };
+    }
+  }
+  return { registered: false };
+}
+
+function summarizeScanForPrompt(scan: RepoScanResult): string {
+  const lines: string[] = [
+    `- Target repo: ${scan.projectPath}`,
+    `- Files scanned: ${scan.filesScanned} (TS: ${scan.languageCounts.ts}, JS: ${scan.languageCounts.js}, PY: ${scan.languageCounts.py})`,
+    `- LLM callsites discovered: ${scan.callsites.length}`,
+  ];
+  if (scan.logSources.length > 0) {
+    lines.push(`- Runtime log/telemetry sources discovered (${scan.logSources.length}):`);
+    for (const ls of scan.logSources.slice(0, 6)) {
+      const loc = `${ls.file}${ls.line ? `:${ls.line}` : ""}`;
+      lines.push(`  * ${ls.name} (${loc})${ls.requiresPermission ? " [requires user authorization]" : " [local]"}`);
+      for (const qe of (ls.queryEntrypoints ?? []).slice(0, 2)) {
+        lines.push(`    - query entrypoint: ${qe.label} (${qe.file}${qe.line ? `:${qe.line}` : ""})`);
+      }
+    }
+  } else {
+    lines.push("- Runtime log/telemetry sources discovered: 0 built-in sinks detected in code.");
+  }
+  return lines.join("\n");
+}
+
+export function buildKickoffPrompt(opts: {
+  readonly mode: AgentSessionMode;
+  readonly scan: RepoScanResult;
+  readonly goal?: string;
+  readonly lang: ReportLang;
+}): string {
+  const langRule =
+    opts.lang === "zh"
+      ? "Communicate with the user and generate all TrimTo PDF reports in Simplified Chinese (`lang: \"zh\"`)."
+      : "Communicate with the user and generate all TrimTo PDF reports in English (`lang: \"en\"`) unless the user explicitly switches language.";
+
+  const scanSummary = summarizeScanForPrompt(opts.scan);
+
+  if (opts.mode === "fix") {
+    const taskLine = opts.goal?.trim()
+      ? `User goal: "${opts.goal.trim()}".`
+      : "Ask the user which TrimTo finding or LLM cost optimization to implement (or inspect `.trimto/reports` / `scan_repo` if a recent audit exists).";
+    return [
+      "You are running inside a TrimTo `fix` session with TrimTo's read-only MCP tools connected.",
+      langRule,
+      "",
+      "Pre-scan context:",
+      scanSummary,
+      "",
+      taskLine,
+      "",
+      "Mandatory execution protocol:",
+      "1. Inspect the relevant callsite(s) via `inspect_callsite` and implement a clean, minimal patch. Extract compaction/truncation/routing logic into an importable pure function and put high-spend core-path changes behind a feature flag / env toggle.",
+      "2. Immediately after editing code, run TrimTo MCP `check_code_diff` (baseRef: \"HEAD\") + the repo's own typecheck/tests to prove target issues are resolved with zero new regressions.",
+      "3. Autonomously verify the ACTUAL modified code before finishing: if logs exist (or after getting user authorization once to export numeric logs), write a ~25-line `adapter: command` script importing the modified function (emitting `prefixHash` or `prefixText` for byte-level warm-cache stability) and run Gate 1 `run_replay` ($0 LLM cost), then Gate 2 `run_bench` for quality hard-veto.",
+      "4. Present the verification results, updated PDF path in `.trimto/reports/`, and the exact `trimto compare` command to verify production bills 24–72h after deploy.",
+    ].join("\n");
+  }
+
+  if (opts.mode === "compare") {
+    const taskLine = opts.goal?.trim() ? `Context: "${opts.goal.trim()}".` : "";
+    return [
+      "You are running inside a TrimTo post-deploy `compare` session with TrimTo's read-only MCP tools connected.",
+      langRule,
+      "",
+      "Pre-scan context:",
+      scanSummary,
+      taskLine,
+      "",
+      "Mandatory execution protocol:",
+      "1. Ask the user for: (a) the deploy / flag-flip timestamp (or pre/post trace files) and (b) explicit read-only authorization to export numeric production usage logs (tokens, cost, model, functionId, session_id, timestamps — zero prompt text).",
+      "2. Once authorized (or once the user provides trace files/text), immediately export/normalize the traces and call TrimTo MCP `compare_traces` (auto-writing a 1-page PDF to `.trimto/reports/compare-<timestamp>.pdf`).",
+      "3. Present the traffic-normalized unit cost change (`$/1k calls` + Laspeyres mix-adjusted delta if mix shifted), cache hit rate, avg steps/run, error rate, p95 latency, verdict (`SAVINGS_REALIZED` / `BELOW_EXPECTATION` / `PROD_REGRESSION`), and the PDF link.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  // Default: mode === "audit" (Autonomous end-to-end diagnosis + verification!)
+  const goalLine = opts.goal?.trim() ? `User focus: "${opts.goal.trim()}".` : "";
+  return [
+    "You are running inside an interactive TrimTo `audit` session with TrimTo's 8 read-only MCP tools connected.",
+    langRule,
+    "",
+    "Fast AST pre-scan already completed:",
+    scanSummary,
+    goalLine,
+    "",
+    "Mandatory execution protocol:",
+    "1. FIRST TURN: Summarize the pre-scan callsites, detected log source(s), and query entrypoint(s) concisely, then STOP and ask the user for explicit authorization to export read-only numeric runtime logs (tokens, cost, model, functionId, conversation/user-level session_id, timestamps — zero prompt text or .env secrets). Offer 3 clear options: [1] Approve read-only export, [2] Supply a trace file path or paste raw log text, [3] Code-only static audit.",
+    "2. AUTONOMOUS EXECUTION AFTER AUTHORIZATION (DO NOT STOP AFTER INITIAL AUDIT TO ASK IF THE USER WANTS REPLAY!):",
+    "   Once the user grants authorization (or provides logs), YOU drive the entire pipeline autonomously end-to-end:",
+    "   a. Read the repo's schema/code, run the authorized read-only query, and normalize non-standard columns into standard CSV/JSONL inside `.trimto/traces/` (using conversation/user-level `session_id`, never prompt text).",
+    "   b. Call MCP `audit_with_traces` to identify top spend & `UNVERIFIED` findings.",
+    "   c. IMMEDIATELY and AUTOMATICALLY run Gate 1 (`run_replay`, $0 LLM cost) on the top `UNVERIFIED` findings (testing realistic candidate strategies and catching warm-prefix evictions or `$0/day` dead rules). If `MODEL_MISMATCH` flags per-run `session_id`, re-export grouped by user/conversation ID and re-run Gate 1 automatically.",
+    "   d. For candidates that clear Gate 1 (`COST_VERIFIED`), automatically prepare representative `.trimto/cases.jsonl` (with `critical: true` business invariants) and run Gate 2 (`run_bench` — only pause to ask if a paid external LLM API key is missing).",
+    "   e. Merge Gate 1 + Gate 2 via `audit_with_traces(replayPaths, benchPaths)` into ONE unified final Vector A4 PDF in `.trimto/reports/` and present the verified executive summary + clickable PDF path.",
+    "   (If the user chose code-only static audit, call `audit_with_traces` without traces to produce the static PDF and clearly note what runtime logs unlock.)",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function buildAgentSessionSpec(opts: {
+  readonly agent: DetectedAgent;
+  readonly mode: AgentSessionMode;
+  readonly targetPath: string;
+  readonly scan: RepoScanResult;
+  readonly cliEntryPath?: string;
+  readonly goal?: string;
+  readonly lang?: ReportLang;
+  readonly model?: string;
+  readonly registerMcp?: boolean;
+  readonly dryRun?: boolean;
+}): AgentSessionSpec {
+  const root = resolve(opts.targetPath);
+  if (!opts.dryRun) ensureTrimtoDir(root, "reports");
+  const cliEntryPath = opts.cliEntryPath ?? resolveTrimtoCliEntry();
+  const skill = loadBundledSkillPrompt();
+  const lang = opts.lang ?? "en";
+  const kickoffPrompt = buildKickoffPrompt({
+    mode: opts.mode,
+    scan: opts.scan,
+    goal: opts.goal,
+    lang,
+  });
+
+  const modelArgs = opts.model?.trim() ? ["--model", opts.model.trim()] : [];
+
+  if (opts.agent.kind === "claude") {
+    const tmpMcpPath = join(tmpdir(), `trimto-mcp-${process.pid}-${Date.now()}.json`);
+    const mcpJson = {
+      mcpServers: {
+        trimto: {
+          command: process.execPath,
+          args: [cliEntryPath, "mcp"],
+        },
+      },
+    };
+    writeFileSync(tmpMcpPath, JSON.stringify(mcpJson, null, 2), "utf8");
+    const args = [
+      ...modelArgs,
+      "--mcp-config",
+      tmpMcpPath,
+      ...(skill ? ["--append-system-prompt", skill] : []),
+      kickoffPrompt,
+    ];
+    return {
+      agent: "claude",
+      binary: opts.agent.binary,
+      command: opts.agent.binary,
+      args,
+      cwd: root,
+      mcpMode: "inline_flag",
+      mcpConfigPath: tmpMcpPath,
+      kickoffPrompt,
+      cleanup: () => {
+        try {
+          if (existsSync(tmpMcpPath)) unlinkSync(tmpMcpPath);
+        } catch {
+          // Ignore cleanup errors
+        }
+      },
+    };
+  }
+
+  if (opts.registerMcp !== false) {
+    ensureCliMcpRegistered(opts.agent.kind, cliEntryPath);
+  }
+
+  const combinedPrompt = skill
+    ? `${kickoffPrompt}\n\n---\nTrimTo Workflow Reference:\n${skill}`
+    : kickoffPrompt;
+
+  if (opts.agent.kind === "codex") {
+    return {
+      agent: "codex",
+      binary: opts.agent.binary,
+      command: opts.agent.binary,
+      args: [...modelArgs, "-C", root, combinedPrompt],
+      cwd: root,
+      mcpMode: "registered_cli",
+      kickoffPrompt,
+      cleanup: () => {},
+    };
+  }
+
+  // agy CLI: `-i` (--prompt-interactive) runs the initial kickoff prompt and stays interactive
+  return {
+    agent: "agy",
+    binary: opts.agent.binary,
+    command: opts.agent.binary,
+    args: [...modelArgs, "-i", combinedPrompt],
+    cwd: root,
+    mcpMode: "registered_cli",
+    kickoffPrompt,
+    cleanup: () => {},
+  };
+}
+
+export function launchAgentSession(spec: AgentSessionSpec): Promise<number> {
+  return new Promise((resolveExit, reject) => {
+    const child = spawn(spec.command, spec.args, {
+      cwd: spec.cwd,
+      stdio: "inherit",
+      env: process.env,
+    });
+    child.on("error", (err) => {
+      spec.cleanup();
+      reject(err);
+    });
+    child.on("exit", (code) => {
+      spec.cleanup();
+      resolveExit(code ?? 0);
+    });
+  });
+}

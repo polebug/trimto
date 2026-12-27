@@ -2,6 +2,8 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectInstalledAgents, findBinaryOnPath } from "../agent/launcher.js";
+import { findChromeExecutable } from "../report/pdf.js";
 
 export type HostClient = "claude" | "codex" | "agy";
 
@@ -9,6 +11,12 @@ export interface SetupHostResult {
   readonly installedSkills: Array<{ client: HostClient; path: string }>;
   readonly mcpCliCommands: string[];
   readonly mcpConfigSnippet: string;
+  readonly environment: {
+    readonly nodeVersion: string;
+    readonly globalTrimtoBin: string | null;
+    readonly chromeBin: string | null;
+    readonly detectedAgents: HostClient[];
+  };
 }
 
 function findBundledSkill(): string {
@@ -45,23 +53,36 @@ export function setupHostIntegrations(opts: {
     installedSkills.push({ client, path: dest });
   }
 
+  const globalTrimtoBin = findBinaryOnPath("trimto");
+  const mcpCmd = globalTrimtoBin ? "trimto mcp" : "npx -y github:polebug/trimto mcp";
+
   const mcpCliCommands = [
-    "claude mcp add trimto -- npx -y github:polebug/trimto mcp   # Claude Code",
-    "codex mcp add trimto -- npx -y github:polebug/trimto mcp    # Codex CLI",
+    `claude mcp add trimto -- ${mcpCmd}   # Claude Code`,
+    `codex mcp add trimto -- ${mcpCmd}    # Codex CLI`,
+    `agy mcp add trimto -- ${mcpCmd}      # agy CLI`,
   ];
 
   const mcpConfigSnippet = JSON.stringify(
     {
       mcpServers: {
-        trimto: {
-          command: "npx",
-          args: ["-y", "github:polebug/trimto", "mcp"],
-        },
+        trimto: globalTrimtoBin
+          ? { command: "trimto", args: ["mcp"] }
+          : { command: "npx", args: ["-y", "github:polebug/trimto", "mcp"] },
       },
     },
     null,
     2,
   );
 
-  return { installedSkills, mcpCliCommands, mcpConfigSnippet };
+  return {
+    installedSkills,
+    mcpCliCommands,
+    mcpConfigSnippet,
+    environment: {
+      nodeVersion: process.version,
+      globalTrimtoBin,
+      chromeBin: findChromeExecutable(),
+      detectedAgents: detectInstalledAgents().map((a) => a.kind),
+    },
+  };
 }

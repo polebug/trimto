@@ -8,6 +8,14 @@ export {
 } from "./core/calibration.js";
 export { evaluateVariantVerdict } from "./core/verdict.js";
 export { redactAuditReport, redactBenchResult, redactCompareResult, redactReplayResult } from "./core/redact.js";
+export { ensureTrimtoDir } from "./core/trimto-dir.js";
+export {
+  detectInstalledAgents,
+  buildAgentSessionSpec,
+  buildKickoffPrompt,
+  resolveAgentSelection,
+  launchAgentSession,
+} from "./agent/launcher.js";
 export { scanRepository } from "./scanner/index.js";
 export { loadTraces, loadTracesFromText } from "./traces/index.js";
 export { runDetectors } from "./detectors/index.js";

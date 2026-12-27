@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import * as readline from "node:readline";
 import { runAudit } from "../app/audit.js";
 import { loadBenchConfig } from "../bench/config.js";
@@ -9,6 +9,7 @@ import { runCompare } from "../compare/index.js";
 import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
 import { buildLedger } from "../core/ledger.js";
 import { loadPriceCatalog } from "../core/pricing.js";
+import { ensureTrimtoDir } from "../core/trimto-dir.js";
 import { loadReplayConfig, runReplay } from "../replay/index.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
@@ -68,7 +69,8 @@ const TOOLS = [
         },
         windowDays: { type: "number", description: "Rolling lookback window in days (default: inferred from traces or 14)." },
         lang: { type: "string", enum: ["en", "zh"], description: "Report language (default: en)." },
-        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json)." },
+        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json). Defaults to <path>/.trimto/reports/audit-<ts>.pdf (or final-<ts>.pdf when replay/bench attached)." },
+        noPdf: { type: "boolean", description: "Skip automatic PDF export (default: false — PDF is written automatically)." },
         share: { type: "boolean", description: "Redact private repo/file/feature identifiers for public sharing." },
       },
       required: ["path"],
@@ -149,8 +151,10 @@ const TOOLS = [
         expectedDeltaPct: { type: "number", description: "Optional explicit expected unit-cost delta % (negative = savings)." },
         minCalls: { type: "number", description: "Minimum calls per window for confidence gate (default: 200)." },
         minHours: { type: "number", description: "Minimum hours per window for confidence gate (default: 6)." },
+        path: { type: "string", description: "Optional target repository path for default .trimto/reports PDF output." },
         lang: { type: "string", enum: ["en", "zh"], description: "Output report language (default: en)." },
-        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json)." },
+        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json). Defaults to .trimto/reports/compare-<ts>.pdf." },
+        noPdf: { type: "boolean", description: "Skip automatic PDF export (default: false)." },
         share: { type: "boolean", description: "Redact private feature names and source paths." },
       },
     },
@@ -269,22 +273,31 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
     });
 
     let exportedPath: string | undefined;
-    if (typeof args.outPath === "string" && args.outPath.trim()) {
-      const out = resolve(args.outPath.trim());
-      if (out.endsWith(".pdf")) {
-        exportedPath = exportHtmlToPdf(renderAuditHtml(report, { lang, share: Boolean(args.share) }), out).outPath;
-      } else if (out.endsWith(".md")) {
+    const explicitOut = typeof args.outPath === "string" && args.outPath.trim() ? resolve(args.outPath.trim()) : undefined;
+    const shouldWriteDefaultPdf = !explicitOut && !args.noPdf;
+    const stamp = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
+    const hasMerged = (replayPaths?.length ?? 0) > 0 || (benchPaths?.length ?? 0) > 0;
+    const targetOut =
+      explicitOut ??
+      (shouldWriteDefaultPdf
+        ? join(ensureTrimtoDir(repoPath, "reports"), `${hasMerged ? "final" : "audit"}-${stamp}.pdf`)
+        : undefined);
+
+    if (targetOut) {
+      if (targetOut.endsWith(".pdf")) {
+        exportedPath = exportHtmlToPdf(renderAuditHtml(report, { lang, share: Boolean(args.share) }), targetOut).outPath;
+      } else if (targetOut.endsWith(".md")) {
         const { writeFileSync, mkdirSync } = await import("node:fs");
         const { dirname } = await import("node:path");
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, renderAuditMarkdown(report, { lang, share: Boolean(args.share) }), "utf8");
-        exportedPath = out;
-      } else if (out.endsWith(".html")) {
+        mkdirSync(dirname(targetOut), { recursive: true });
+        writeFileSync(targetOut, renderAuditMarkdown(report, { lang, share: Boolean(args.share) }), "utf8");
+        exportedPath = targetOut;
+      } else if (targetOut.endsWith(".html")) {
         const { writeFileSync, mkdirSync } = await import("node:fs");
         const { dirname } = await import("node:path");
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, renderAuditHtml(report, { lang, share: Boolean(args.share) }), "utf8");
-        exportedPath = out;
+        mkdirSync(dirname(targetOut), { recursive: true });
+        writeFileSync(targetOut, renderAuditHtml(report, { lang, share: Boolean(args.share) }), "utf8");
+        exportedPath = targetOut;
       }
     }
 
@@ -337,7 +350,9 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
     );
     const config = loadReplayConfig(configPath);
     const outDir =
-      typeof args.outDir === "string" && args.outDir ? resolve(args.outDir) : resolve(repoPath, ".trimto/replays");
+      typeof args.outDir === "string" && args.outDir
+        ? resolve(args.outDir)
+        : ensureTrimtoDir(repoPath, "replays");
     const artifacts = runReplay({
       projectPath: repoPath,
       tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
@@ -381,7 +396,9 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
         }) ?? calibrationOverride;
     }
     const outDir =
-      typeof args.outDir === "string" && args.outDir ? resolve(args.outDir) : resolve(repoPath, ".trimto/runs");
+      typeof args.outDir === "string" && args.outDir
+        ? resolve(args.outDir)
+        : ensureTrimtoDir(repoPath, "runs");
     const artifacts = await runBench({ projectPath: repoPath, config, cases, calibrationOverride, outDir });
     return {
       runId: artifacts.result.runId,
@@ -417,22 +434,29 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
       share,
     });
     let exportedPath: string | undefined;
-    if (typeof args.outPath === "string" && args.outPath.trim()) {
-      const out = resolve(args.outPath.trim());
-      if (out.endsWith(".pdf")) {
-        exportedPath = exportHtmlToPdf(renderCompareHtml(res, { lang, share }), out).outPath;
-      } else if (out.endsWith(".md")) {
+    const explicitOut = typeof args.outPath === "string" && args.outPath.trim() ? resolve(args.outPath.trim()) : undefined;
+    const shouldWriteDefaultPdf = !explicitOut && !args.noPdf;
+    const stamp = new Date().toISOString().replace(/[-:T.]/g, "").slice(0, 14);
+    const targetOut =
+      explicitOut ??
+      (shouldWriteDefaultPdf
+        ? join(ensureTrimtoDir(repoPath, "reports"), `compare-${stamp}.pdf`)
+        : undefined);
+    if (targetOut) {
+      if (targetOut.endsWith(".pdf")) {
+        exportedPath = exportHtmlToPdf(renderCompareHtml(res, { lang, share }), targetOut).outPath;
+      } else if (targetOut.endsWith(".md")) {
         const { writeFileSync, mkdirSync } = await import("node:fs");
         const { dirname } = await import("node:path");
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, renderCompareMarkdown(res, lang), "utf8");
-        exportedPath = out;
-      } else if (out.endsWith(".html")) {
+        mkdirSync(dirname(targetOut), { recursive: true });
+        writeFileSync(targetOut, renderCompareMarkdown(res, lang), "utf8");
+        exportedPath = targetOut;
+      } else if (targetOut.endsWith(".html")) {
         const { writeFileSync, mkdirSync } = await import("node:fs");
         const { dirname } = await import("node:path");
-        mkdirSync(dirname(out), { recursive: true });
-        writeFileSync(out, renderCompareHtml(res, { lang, share }), "utf8");
-        exportedPath = out;
+        mkdirSync(dirname(targetOut), { recursive: true });
+        writeFileSync(targetOut, renderCompareHtml(res, { lang, share }), "utf8");
+        exportedPath = targetOut;
       }
     }
     return { ...res, exportedPath };
