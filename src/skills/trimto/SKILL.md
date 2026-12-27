@@ -52,22 +52,26 @@ Use this workflow whenever TrimTo launches an interactive session (`trimto`, `tr
 
 ---
 
-## Workflow B: Direct Code Implementation & Code-in-the-Loop Verification (`trimto fix`)
+## Workflow B: Sequential Fix Queue & PR-by-PR Verification (`trimto fix`)
 
-Whenever the user runs `trimto fix` or asks to implement an optimization directly:
+Whenever the user runs `trimto fix` (full queue of verified fixes) or `trimto fix <target>` (e.g. `trimto fix 3.1`):
 
-1. **Implementation discipline**:
-   - Keep patches minimal and scoped (one optimization per PR).
-   - Extract compaction / truncation / routing logic into a **pure, importable function** so it can be verified directly against production traces.
-   - Guard high-spend core-path changes behind a feature flag / env switch for instant rollback.
-2. **Fast Static Diff Guard (~2s, $0)**:
-   - Immediately run MCP `check_code_diff` (`baseRef: "HEAD"` or `"origin/main"`) + the repo's own typecheck/tests. Confirm target findings are `resolved` with zero new `regressions` or unintended `pricier` model shifts.
-3. **Code-in-the-Loop Multi-Day Replay ($0, with `prefixHash`)**:
-   - For caching, context, compaction, or routing changes: write a ~25-line `adapter: command` harness importing the **actual modified repository function**, emitting `prefixHash` (or `prefixText`, SHA-256 hashed byte-for-byte by TrimTo) + `prefixTokens`, and run `run_replay`. Any 1-character warm-prefix mutation immediately surfaces as a real warm-prefix eviction regression.
-4. **Code-in-the-Loop Quality Bench**:
-   - Run `run_bench` (`adapter: command` calling the modified function) to prove zero critical regressions.
-5. **Deliver PR Summary + Post-Deploy Command**:
-   - Summarize verified impact, include the PDF path, and give the user the exact `trimto compare` command to run 24–72h after deploy.
+### Hard Git & PR Safety Rules (Never Violate)
+- **NEVER commit or push directly to `main` or `master`.**
+- **One finding = one isolated branch = one clean PR** (never bundle unrelated optimizations into a single PR so each fix can be reviewed, reverted, and measured independently).
+- When invoked without a specific target (`trimto fix`), read the latest audit/replay/bench reports in `.trimto/`, build an ROI-ordered queue of shippable optimizations (`VERIFIED · SHIP` + safe `NO REPLAY`; strictly skip `VERIFIED · BLOCKED`), present the queue plan, and execute **one PR at a time**.
+
+### Per-PR Loop (Repeat Cleanly for Each Item)
+1. **Branch off base**: `git checkout <base> && git checkout -b trimto/fix-<short-slug>`.
+2. **Implement cleanly**: Minimal scoped patch; extract compaction / truncation / routing logic into a **pure, importable function**; guard high-spend core-path changes behind a feature flag / env switch for instant rollback.
+3. **Fast Static Diff Guard (~2s, $0)**: Run MCP `check_code_diff(baseRef: "<base>")` + the repo's own typecheck/lint/tests. Confirm target findings are `resolved` with zero new `regressions` or unintended `pricier` model shifts.
+4. **Code-in-the-Loop Dual-Gate Verification**:
+   - Write a ~25-line `adapter: command` harness importing the **actual modified repository function**, emitting `prefixHash` (or `prefixText`, SHA-256 hashed byte-for-byte by TrimTo) + `prefixTokens`, and run Gate 1 `run_replay` ($0).
+   - Run Gate 2 `run_bench` (`adapter: command` calling the modified function) to prove zero critical regressions.
+   - If ANY gate fails, fix or abort — **never open a PR for a regressed change**.
+5. **Commit, Push Branch & Open PR (`gh pr create`)**:
+   - Push `trimto/fix-<short-slug>` (never `main`) and open a PR (or `--draft` if requested) containing: (a) `trimto check` diff summary, (b) Dual-Gate replay + bench metrics, (c) rollback feature flag, and (d) the exact `trimto compare` command to verify production bills 24–72h after merge.
+6. **Advance Queue**: Report the PR URL, switch back cleanly to `<base>`, and move to the next optimization.
 
 ---
 

@@ -58,6 +58,7 @@ const BOOLEAN_FLAGS = new Set([
   "all",
   "include-tests",
   "dry-run",
+  "draft",
 ]);
 
 function assignFlag(
@@ -178,7 +179,7 @@ function printHelp(): void {
 
 Interactive Agent Commands (auto-connects your local claude / codex / agy CLI):
   trimto [path]                          Start autonomous end-to-end LLM cost audit & Dual-Gate verification
-  trimto fix [goal] [path]               Implement a cost fix & verify the actual modified code before PR
+  trimto fix [target] [path]             Implement verified fixes ONE BY ONE on isolated branches → separate PRs (never pushes to main)
   trimto compare [path]                  Start post-deploy Before vs After production bill verification
 
 Headless / CI Commands (deterministic, $0 LLM cost, no agent spawned):
@@ -201,7 +202,8 @@ Common flags:
   --traces <file>             Runtime LLM trace export (CSV, JSONL, OTel gen_ai.*, Langfuse, PostHog, Helicone)
   --replay <path>             Merge trimto replay result.json (or dir) into unified PDF (repeatable)
   --bench <path>              Merge trimto bench result.json (or dir) into unified PDF (repeatable)
-  --base <ref>                Git base ref for trimto check (default: HEAD; use origin/main in CI)
+  --base <ref>                Base git branch/ref for trimto check or trimto fix PRs (default: auto main/master or HEAD)
+  --draft                     Open PRs as drafts in trimto fix (gh pr create --draft)
   --fail-on <lvl>             CI exit-code gate for trimto check: high | medium | any | none
   --before / --after          Pre & post deploy trace files for trimto compare
   --split-at <ISO>            Deploy timestamp to split one continuous trace file in trimto compare
@@ -264,6 +266,8 @@ async function runInteractiveAgentMode(opts: {
   readonly goal?: string;
   readonly requestedAgent?: string;
   readonly model?: string;
+  readonly baseBranch?: string;
+  readonly draftPr?: boolean;
   readonly lang: ReportLang;
   readonly dryRun: boolean;
   readonly includeTests: boolean;
@@ -299,6 +303,8 @@ async function runInteractiveAgentMode(opts: {
     goal: opts.goal,
     lang: opts.lang,
     model: opts.model,
+    baseBranch: opts.baseBranch,
+    draftPr: opts.draftPr,
     registerMcp: !opts.dryRun,
     dryRun: opts.dryRun,
   });
@@ -353,12 +359,15 @@ async function main(): Promise<void> {
 
   if (command === "fix") {
     const { targetPath, goal } = resolveTargetAndGoal(positionals);
+    const baseBranch = typeof flags.base === "string" && flags.base ? flags.base : undefined;
     await runInteractiveAgentMode({
       mode: "fix",
       targetPath,
       goal,
       requestedAgent,
       model: modelFlag,
+      baseBranch,
+      draftPr: Boolean(flags.draft),
       lang,
       dryRun,
       includeTests,

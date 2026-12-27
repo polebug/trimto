@@ -230,11 +230,38 @@ function summarizeScanForPrompt(scan: RepoScanResult): string {
   return lines.join("\n");
 }
 
+export function detectDefaultBaseBranch(targetPath: string): string {
+  try {
+    const ref = execFileSync("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], {
+      cwd: targetPath,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (ref) return ref.replace(/^origin\//, "");
+  } catch {
+    // Fallback below
+  }
+  for (const candidate of ["main", "master"]) {
+    try {
+      execFileSync("git", ["rev-parse", "--verify", candidate], {
+        cwd: targetPath,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return candidate;
+    } catch {
+      // Try next
+    }
+  }
+  return "main";
+}
+
 export function buildKickoffPrompt(opts: {
   readonly mode: AgentSessionMode;
   readonly scan: RepoScanResult;
   readonly goal?: string;
   readonly lang: ReportLang;
+  readonly baseBranch?: string;
+  readonly draftPr?: boolean;
 }): string {
   const langRule =
     opts.lang === "zh"
@@ -244,23 +271,32 @@ export function buildKickoffPrompt(opts: {
   const scanSummary = summarizeScanForPrompt(opts.scan);
 
   if (opts.mode === "fix") {
+    const baseBranch = opts.baseBranch?.trim() || detectDefaultBaseBranch(opts.scan.projectPath);
+    const prMode = opts.draftPr ? "draft PR (`gh pr create --draft`)" : "PR (`gh pr create`)";
     const taskLine = opts.goal?.trim()
-      ? `User goal: "${opts.goal.trim()}".`
-      : "Ask the user which TrimTo finding or LLM cost optimization to implement (or inspect `.trimto/reports` / `scan_repo` if a recent audit exists).";
+      ? `Target fix scope: "${opts.goal.trim()}".`
+      : "No single finding was specified — run in FULL SEQUENTIAL FIX QUEUE mode: inspect `.trimto/reports/`, `.trimto/replays/`, `.trimto/runs/` (or run a fresh audit first if none exist), list all shippable optimizations ordered by ROI (`VERIFIED · SHIP` + safe `NO REPLAY` fixes; strictly skip `VERIFIED · BLOCKED`), present the ordered PR plan, and execute them ONE BY ONE.";
     return [
       "You are running inside a TrimTo `fix` session with TrimTo's read-only MCP tools connected.",
       langRule,
       "",
       "Pre-scan context:",
       scanSummary,
+      `- Default base branch: \`${baseBranch}\``,
       "",
       taskLine,
       "",
-      "Mandatory execution protocol:",
-      "1. Inspect the relevant callsite(s) via `inspect_callsite` and implement a clean, minimal patch. Extract compaction/truncation/routing logic into an importable pure function and put high-spend core-path changes behind a feature flag / env toggle.",
-      "2. Immediately after editing code, run TrimTo MCP `check_code_diff` (baseRef: \"HEAD\") + the repo's own typecheck/tests to prove target issues are resolved with zero new regressions.",
-      "3. Autonomously verify the ACTUAL modified code before finishing: if logs exist (or after getting user authorization once to export numeric logs), write a ~25-line `adapter: command` script importing the modified function (emitting `prefixHash` or `prefixText` for byte-level warm-cache stability) and run Gate 1 `run_replay` ($0 LLM cost), then Gate 2 `run_bench` for quality hard-veto.",
-      "4. Present the verification results, updated PDF path in `.trimto/reports/`, and the exact `trimto compare` command to verify production bills 24–72h after deploy.",
+      "HARD GIT & PR RULES (NEVER VIOLATE):",
+      `- NEVER commit or push directly to \`${baseBranch}\`, \`main\`, or \`master\`.`,
+      `- ONE optimization per isolated branch & PR (never bundle multiple unrelated cost optimizations into one PR).`,
+      `- Before starting each item, ensure a clean working tree and branch freshly from \`${baseBranch}\`: \`git checkout ${baseBranch} && git checkout -b trimto/fix-<short-slug>\`.`,
+      "",
+      "Per-item execution loop (repeat cleanly for each optimization in the queue):",
+      "1. Inspect the relevant callsite(s) via `inspect_callsite` and implement a minimal, well-scoped patch. Extract compaction/truncation/routing logic into an importable pure function and put high-spend core-path changes behind a feature flag / env switch for instant rollback.",
+      `2. Immediately verify the ACTUAL modified code before committing: run TrimTo MCP \`check_code_diff\` (baseRef: "${baseBranch}") + the repo's own typecheck/lint/tests to confirm target issues are resolved with zero new regressions.`,
+      "3. For context, cache, compaction, tool, loop, or model changes, run Code-in-the-Loop Dual-Gate verification on the modified code: write a ~25-line `adapter: command` harness importing the modified function (emitting `prefixHash` or `prefixText` for byte-level warm-cache stability) → Gate 1 `run_replay` ($0 LLM cost) → Gate 2 `run_bench` (critical-case hard veto). If ANY gate fails, fix or abort — NEVER open a PR for a regressed change.",
+      `4. Commit ONLY the scoped changes on \`trimto/fix-<short-slug>\`, push the branch (\`git push -u origin trimto/fix-<short-slug>\`), and open a ${prMode} against \`${baseBranch}\` whose PR body includes: (a) \`trimto check\` diff summary, (b) Dual-Gate replay + bench metrics, (c) rollback feature flag, and (d) the exact \`trimto compare\` command to verify production bills 24–72h after merge.`,
+      `5. Report the PR URL, switch cleanly back to \`${baseBranch}\`, and proceed to the next optimization in the queue.`,
     ].join("\n");
   }
 
@@ -317,6 +353,8 @@ export function buildAgentSessionSpec(opts: {
   readonly goal?: string;
   readonly lang?: ReportLang;
   readonly model?: string;
+  readonly baseBranch?: string;
+  readonly draftPr?: boolean;
   readonly registerMcp?: boolean;
   readonly dryRun?: boolean;
 }): AgentSessionSpec {
@@ -330,6 +368,8 @@ export function buildAgentSessionSpec(opts: {
     scan: opts.scan,
     goal: opts.goal,
     lang,
+    baseBranch: opts.baseBranch,
+    draftPr: opts.draftPr,
   });
 
   const modelArgs = opts.model?.trim() ? ["--model", opts.model.trim()] : [];

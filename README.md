@@ -46,8 +46,10 @@ trimto
 | Command | What TrimTo Does |
 |---|---|
 | `trimto [path]` | Full autonomous audit: pre-scan → ask log authorization once → Code × Logs audit → Gate 1 multi-day replay (`$0`) → Gate 2 quality bench → unified A4 PDF |
-| `trimto fix [goal]` | Implement a cost fix cleanly (pure function + feature flag) and verify the **actual modified code** via `check_code_diff`, Code-in-the-Loop `run_replay` (`prefixHash`), and `run_bench` |
+| `trimto fix [target]` | **One-finding-per-PR rollout** (never pushes to `main`): runs through verified fixes sequentially (or a single target like `trimto fix 3.1`), branching `trimto/fix-*`, verifying the actual modified code (`check_code_diff` + `prefixHash` `run_replay` + `run_bench`), and opening separate PRs (`--draft` supported) |
 | `trimto compare` | Post-deploy production verification: export authorized before/after traces → traffic-normalized unit cost & Laspeyres mix-shift check → 1-page verification PDF |
+| `--base <branch>` | Base branch for `trimto fix` PRs (auto-detected `main`/`master`) or git ref for `trimto check` |
+| `--draft` | Open `trimto fix` PRs as drafts (`gh pr create --draft`) |
 | `--agent <claude\|codex\|agy>` | Pick a specific local agent CLI for this session |
 | `--model <model>` | Forward a model override to the underlying agent CLI |
 | `--dry-run` | Print the resolved agent command, MCP wiring, and kickoff prompt without spawning |

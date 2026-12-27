@@ -46,8 +46,10 @@ trimto
 | 命令 | 说明 |
 |---|---|
 | `trimto [path]` | 启动端到端自主审计会话（预扫 → 申请一次授权 → 联合诊断 → 自动跑双门禁回放 → 输出终版 PDF） |
-| `trimto fix [需求]` | 落地代码优化（纯函数化 + 灰度开关），并立刻对**真实改后代码**跑 `check_code_diff` + `prefixHash` `run_replay` + `run_bench` |
+| `trimto fix [目标]` | **逐项独立分支提 PR（绝不直推 `main`）**：默认按 ROI 顺序把全部已验证方案（或指定单项如 `trimto fix 3.1`）逐个切 `trimto/fix-*` 分支落地，对**真实改后代码**跑 `check_code_diff` + `prefixHash` `run_replay` + `run_bench`，通过后逐个 `gh pr create`（支持 `--draft`） |
 | `trimto compare` | 上线后账单验收会话（获授权拉取发版前后日志 → `compare_traces` 输出 1 页验收 PDF） |
+| `--base <branch>` | 指定 `trimto fix` 提 PR 的基线分支（默认自动检测 `main`/`master`）或 `trimto check` 对比 ref |
+| `--draft` | `trimto fix` 以 Draft PR 形式提交（`gh pr create --draft`） |
 | `--agent <claude\|codex\|agy>` | 指定本次使用的本机 Agent CLI |
 | `--model <model>` | 透传模型参数给底层 Agent CLI |
 | `--dry-run` | 打印解析后的启动命令、MCP 接线与开场上下文（不实际拉起进程） |

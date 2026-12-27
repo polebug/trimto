@@ -50,11 +50,13 @@ export const run = () => generateText({ model: "anthropic/claude-sonnet-4-5", pr
       assert.ok(existsSync(gi));
       assert.ok(readFileSync(gi, "utf8").includes("*"));
 
-      // Codex spec uses -C <dir>
+      // Codex spec uses -C <dir> and enforces never-push-to-main + one-PR-per-finding protocol
       const codexSpec = buildAgentSessionSpec({
         agent: { kind: "codex", binary: "/usr/local/bin/codex" },
         mode: "fix",
         goal: "cut cold history window",
+        baseBranch: "main",
+        draftPr: true,
         targetPath: dir,
         scan,
         cliEntryPath: "/fake/trimto/cli.js",
@@ -64,6 +66,22 @@ export const run = () => generateText({ model: "anthropic/claude-sonnet-4-5", pr
       assert.equal(codexSpec.args[1], dir);
       assert.ok(codexSpec.kickoffPrompt.includes("cut cold history window"));
       assert.ok(codexSpec.kickoffPrompt.includes("prefixHash"));
+      assert.ok(codexSpec.kickoffPrompt.includes("NEVER commit or push directly to `main`"));
+      assert.ok(codexSpec.kickoffPrompt.includes("trimto/fix-<short-slug>"));
+      assert.ok(codexSpec.kickoffPrompt.includes("gh pr create --draft"));
+
+      // Bare `trimto fix` without a target enters full sequential PR-by-PR queue mode
+      const queueFixSpec = buildAgentSessionSpec({
+        agent: { kind: "agy", binary: "/usr/local/bin/agy" },
+        mode: "fix",
+        baseBranch: "main",
+        targetPath: dir,
+        scan,
+        cliEntryPath: "/fake/trimto/cli.js",
+        registerMcp: false,
+      });
+      assert.ok(queueFixSpec.kickoffPrompt.includes("FULL SEQUENTIAL FIX QUEUE"));
+      assert.ok(queueFixSpec.kickoffPrompt.includes("ONE BY ONE"));
 
       // agy spec uses -i (--prompt-interactive)
       const agySpec = buildAgentSessionSpec({
