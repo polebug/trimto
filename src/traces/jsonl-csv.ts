@@ -186,6 +186,7 @@ export function mapGenericRecord(
     getPath(src, "occurredAt") ??
     getPath(src, "timestamp") ??
     getPath(src, "startTime") ??
+    getPath(src, "first_at_ms") ??
     getPath(src, "created_at") ??
     getPath(src, "createdAt");
 
@@ -194,8 +195,24 @@ export function mapGenericRecord(
       eventId: pickStr(src, ["id", "event_id", "eventId", "gateway_generation_id", "gatewayGenerationId"]),
       timestampMs: parseTimestampMs(tsRaw),
       traceId: pickStr(src, ["run_id", "runId", "trace_id", "traceId", "$ai_trace_id", "call_id", "callId"]),
-      sessionId: pickStr(src, ["session_id", "sessionId", "$ai_session_id", "conversation_id"]),
-      stepIndex: pickNum(src, ["step_index", "stepIndex", "turn_index", "turnIndex"]),
+      sessionId: pickStr(src, [
+        "session_id",
+        "sessionId",
+        "conversation_id",
+        "conversationId",
+        "thread_id",
+        "threadId",
+        "chat_id",
+        "chatId",
+        "$ai_session_id",
+        "langfuse.session.id",
+        "gen_ai.conversation.id",
+        "app_user_id",
+        "user_id",
+        "userId",
+        "distinct_id",
+      ]),
+      stepIndex: pickNum(src, ["step_index", "stepIndex", "turn_index", "turnIndex", "step"]),
       feature: pickStr(src, ["surface", "feature", "service", "workflow", "app", "agent"]),
       functionId: pickStr(src, ["function_id", "functionId", "operation", "span_name", "name", "$ai_span_name"]),
       provider: pickStr(src, ["provider", "$ai_provider", "gen_ai.provider.name", "gen_ai.system"]),

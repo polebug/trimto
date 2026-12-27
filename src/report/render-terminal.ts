@@ -1,6 +1,6 @@
 import { totalTokensOf } from "../core/ledger.js";
 import { formatUsd, formatUsdCompact } from "../core/pricing.js";
-import type { AuditReport, BenchResult, RepoScanResult } from "../core/types.js";
+import type { AuditReport, BenchResult, ReplayResult, RepoScanResult } from "../core/types.js";
 import { type ReportLang, groupFindingsByRootCause } from "./explain.js";
 import {
   formatCalibrationFlag,
@@ -8,6 +8,7 @@ import {
   rankCandidates,
   verdictLabel,
 } from "./render-bench.js";
+import { rankReplayCandidates } from "./render-replay.js";
 
 function fmtTok(n: number): string {
   const abs = Math.abs(n);
@@ -66,6 +67,7 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
   const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
   const { allMajor } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
+  const replays = report.replays ?? [];
 
   lines.push(`TrimTo Audit · ${report.projectPath}`);
   if (report.mode === "full") {
@@ -82,17 +84,25 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
     lines.push("");
     lines.push("OPTIMIZATION & VERIFICATION SUMMARY");
     for (const g of allMajor) {
-      const attached = verifications.filter(
+      const attachedBench = verifications.filter(
         (v) =>
           v.targetRootKey === g.rootKey ||
           (!v.targetRootKey &&
             g.features.includes(v.feature) &&
             (g.rootKey === "flagship_model_overprovisioning" || g.rootKey === "excessive_reasoning_budget")),
       );
+      const attachedReplay = replays.filter(
+        (r) => r.targetRootKey === g.rootKey || (!r.targetRootKey && g.features.includes(r.feature)),
+      );
       let tag = g.verificationGate === "replay_required" ? "UNVERIFIED" : "NO REPLAY";
-      if (attached.length > 0) {
-        const anyPass = attached.some((v) => v.verdicts.some((vd) => vd.verdict === "IMPROVED"));
-        tag = anyPass ? "VERIFIED:SHIP" : "VERIFIED:BLOCKED";
+      if (attachedBench.length > 0 || attachedReplay.length > 0) {
+        const replayBlocked =
+          attachedReplay.length > 0 &&
+          !attachedReplay.some((r) => r.verdicts.some((v) => v.verdict === "COST_VERIFIED"));
+        const benchBlocked =
+          attachedBench.length > 0 &&
+          !attachedBench.some((v) => v.verdicts.some((vd) => vd.verdict === "IMPROVED"));
+        tag = replayBlocked || benchBlocked ? "VERIFIED:BLOCKED" : "VERIFIED:SHIP";
       }
       const spend = g.totalSpendMicroUsd !== null ? formatUsdCompact(g.totalSpendMicroUsd) : "—";
       const sav = g.savingsRangeMicroUsd
@@ -107,7 +117,15 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
           ? `  ${g.refNum} [${tag} · ${g.severity.toUpperCase()}] ${g.title}\n      ${report.windowDays}d ${spend} → After ${after} · Est. Save ${sav}`
           : `  ${g.refNum} [${tag} · ${g.severity.toUpperCase()}] ${g.title}`,
       );
-      for (const v of attached) {
+      for (const r of attachedReplay) {
+        for (const { summary: c, verdict: v } of rankReplayCandidates(r)) {
+          const sign = v.dailyDeltaMicroUsd >= 0 ? "+" : "-";
+          lines.push(
+            `      ↳ [REPLAY:${v.verdict}] ${c.description ?? c.name} (${sign}${formatUsd(Math.abs(v.dailyDeltaMicroUsd))}/day, ${v.dailyDeltaPct >= 0 ? "+" : ""}${v.dailyDeltaPct.toFixed(1)}% · ${r.daysCovered}d timeline)`,
+          );
+        }
+      }
+      for (const v of attachedBench) {
         for (const { summary: c, verdict: vd } of rankCandidates(v)) {
           const delta =
             vd.costPerPassedDeltaPct !== null
@@ -152,6 +170,34 @@ export function renderBenchTerminal(result: BenchResult): string {
       const skew = v?.calibratedMonthly?.sampleSkewRatio ?? null;
       lines.push(`                      calibration: ${flags.map((f) => formatCalibrationFlag(f, skew, "en")).join(" · ")}`);
     }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function renderReplayTerminal(result: ReplayResult): string {
+  const lines: string[] = [];
+  const fit =
+    result.baselineFitErrorPct !== null
+      ? `${result.baselineFitErrorPct >= 0 ? "+" : ""}${result.baselineFitErrorPct.toFixed(2)}%`
+      : "n/a";
+  lines.push(`TrimTo Multi-Day Replay · ${result.feature} (${result.runId})`);
+  lines.push(
+    `Span: ${result.daysCovered}d · Events: ${result.eventsReplayed.toLocaleString("en-US")} · Sessions: ${result.sessionsReplayed.toLocaleString("en-US")} · Capability: ${result.capability} · Baseline Fit: ${fit} · LLM Cost: $0.00`,
+  );
+  lines.push("");
+  const days = Math.max(1 / 24, result.daysCovered);
+  const baseCw = Math.round(result.baseline.bucketsMicroUsd.cacheWrite / days);
+  lines.push(
+    `  BASELINE            ${result.baseline.name}: ${formatUsd(result.baseline.dailyCostMicroUsd)}/day (cache_write ${formatUsd(baseCw)}/day, warm evictions ${result.baseline.warmPrefixEvictions})`,
+  );
+  for (const { summary: c, verdict: v } of rankReplayCandidates(result)) {
+    const sign = v.dailyDeltaMicroUsd >= 0 ? "+" : "-";
+    const cw = Math.round(c.bucketsMicroUsd.cacheWrite / days);
+    const ov = Math.round(c.bucketsMicroUsd.overhead / days);
+    lines.push(
+      `  ${v.verdict.padEnd(19)} ${c.name}: ${formatUsd(c.dailyCostMicroUsd)}/day (${sign}${formatUsd(Math.abs(v.dailyDeltaMicroUsd))}/day, ${v.dailyDeltaPct >= 0 ? "+" : ""}${v.dailyDeltaPct.toFixed(1)}% · cw ${formatUsd(cw)}/d · ov ${formatUsd(ov)}/d · warm evict ${c.warmPrefixEvictions})`,
+    );
+    for (const r of v.reasons) lines.push(`                      ↳ ${r}`);
   }
   return `${lines.join("\n")}\n`;
 }

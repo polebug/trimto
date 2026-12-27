@@ -7,13 +7,15 @@ export {
   recalibrateBenchResultWithLedger,
 } from "./core/calibration.js";
 export { evaluateVariantVerdict } from "./core/verdict.js";
-export { redactAuditReport, redactBenchResult } from "./core/redact.js";
+export { redactAuditReport, redactBenchResult, redactReplayResult } from "./core/redact.js";
 export { scanRepository } from "./scanner/index.js";
 export { loadTraces, loadTracesFromText } from "./traces/index.js";
 export { runDetectors } from "./detectors/index.js";
 export { runAudit } from "./app/audit.js";
 export { runBench } from "./bench/orchestrator.js";
 export { loadBenchConfig, scaffoldBenchConfig } from "./bench/config.js";
+export { runReplay, loadReplayConfig, scaffoldReplayConfig, simulateMultiDayReplay } from "./replay/index.js";
 export { renderAuditHtml, renderAuditMarkdown } from "./report/render-audit.js";
 export { renderBenchHtml, renderBenchMarkdown } from "./report/render-bench.js";
+export { renderReplayHtml, renderReplayMarkdown } from "./report/render-replay.js";
 export { runBuiltInDemo } from "./demo/index.js";

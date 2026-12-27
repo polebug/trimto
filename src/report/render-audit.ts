@@ -8,6 +8,8 @@ import type {
   BenchVariantVerdict,
   BucketBreakdown,
   Finding,
+  ReplayResult,
+  ReplayVariantVerdict,
   TokenTotals,
   Value,
 } from "../core/types.js";
@@ -28,6 +30,12 @@ import {
   rankCandidates,
   verdictLabel,
 } from "./render-bench.js";
+import {
+  type RankedReplayCandidate,
+  localizeReplayReason,
+  rankReplayCandidates,
+  replayVerdictLabel,
+} from "./render-replay.js";
 
 const HOME = homedir();
 
@@ -197,17 +205,25 @@ type GroupVerifyStatus = "verified_ship" | "verified_blocked" | "verified_tradeo
 interface BoundVerificationSummary {
   readonly status: GroupVerifyStatus;
   readonly benches: BenchResult[];
+  readonly replays: ReplayResult[];
   readonly approved: Array<{ bench: BenchResult; rc: RankedCandidate }>;
   readonly rejected: Array<{ bench: BenchResult; rc: RankedCandidate }>;
   readonly tradeoffs: Array<{ bench: BenchResult; rc: RankedCandidate }>;
+  readonly replayApproved: Array<{ replay: ReplayResult; rc: RankedReplayCandidate }>;
+  readonly replayRejected: Array<{ replay: ReplayResult; rc: RankedReplayCandidate }>;
 }
 
 function bindVerifications(
   allMajor: GroupedRootCause[],
   verifications: readonly BenchResult[],
+  replays: readonly ReplayResult[] = [],
 ): Map<string, BoundVerificationSummary> {
   const bucketMap = new Map<string, BenchResult[]>();
-  for (const g of allMajor) bucketMap.set(g.refNum, []);
+  const replayBucketMap = new Map<string, ReplayResult[]>();
+  for (const g of allMajor) {
+    bucketMap.set(g.refNum, []);
+    replayBucketMap.set(g.refNum, []);
+  }
 
   for (const v of verifications) {
     let target = v.targetRootKey
@@ -225,9 +241,22 @@ function bindVerifications(
     }
   }
 
+  for (const r of replays) {
+    let target = r.targetRootKey
+      ? allMajor.find((g) => g.rootKey === r.targetRootKey)
+      : undefined;
+    if (!target) {
+      target = allMajor.find((g) => g.features.includes(r.feature));
+    }
+    if (target) {
+      replayBucketMap.get(target.refNum)!.push(r);
+    }
+  }
+
   const byRef = new Map<string, BoundVerificationSummary>();
   for (const g of allMajor) {
     const benches = bucketMap.get(g.refNum) ?? [];
+    const boundReplays = replayBucketMap.get(g.refNum) ?? [];
     const approved: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
     const rejected: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
     const tradeoffs: Array<{ bench: BenchResult; rc: RankedCandidate }> = [];
@@ -240,15 +269,44 @@ function bindVerifications(
     }
     approved.sort((a, b) => (a.rc.verdict.costPerPassedDeltaPct ?? 0) - (b.rc.verdict.costPerPassedDeltaPct ?? 0));
 
+    const replayApproved: Array<{ replay: ReplayResult; rc: RankedReplayCandidate }> = [];
+    const replayRejected: Array<{ replay: ReplayResult; rc: RankedReplayCandidate }> = [];
+    for (const replay of boundReplays) {
+      for (const rc of rankReplayCandidates(replay)) {
+        if (rc.verdict.verdict === "COST_VERIFIED") replayApproved.push({ replay, rc });
+        else if (rc.verdict.verdict === "COST_REGRESSION" || rc.verdict.verdict === "ZERO_IMPACT") {
+          replayRejected.push({ replay, rc });
+        }
+      }
+    }
+    replayApproved.sort((a, b) => a.rc.verdict.dailyDeltaMicroUsd - b.rc.verdict.dailyDeltaMicroUsd);
+
     let status: GroupVerifyStatus;
-    if (benches.length > 0) {
-      if (approved.length > 0) status = "verified_ship";
-      else if (tradeoffs.length > 0) status = "verified_tradeoff";
-      else status = "verified_blocked";
+    if (benches.length > 0 || boundReplays.length > 0) {
+      const replayHasCostWin = boundReplays.length === 0 || replayApproved.length > 0;
+      const benchHasQualityWin = benches.length === 0 || approved.length > 0;
+      if (replayHasCostWin && benchHasQualityWin) {
+        status = "verified_ship";
+      } else if (boundReplays.length > 0 && replayApproved.length === 0 && replayRejected.length === 0) {
+        status = "verified_tradeoff";
+      } else if (benches.length > 0 && approved.length === 0 && tradeoffs.length > 0 && replayHasCostWin) {
+        status = "verified_tradeoff";
+      } else {
+        status = "verified_blocked";
+      }
     } else {
       status = g.verificationGate === "replay_required" ? "unverified" : "no_replay";
     }
-    byRef.set(g.refNum, { status, benches, approved, rejected, tradeoffs });
+    byRef.set(g.refNum, {
+      status,
+      benches,
+      replays: boundReplays,
+      approved,
+      rejected,
+      tradeoffs,
+      replayApproved,
+      replayRejected,
+    });
   }
   return byRef;
 }
@@ -300,9 +358,47 @@ function resolveEffectiveRowEconomics(
   g: GroupedRootCause,
   bound: BoundVerificationSummary,
   lang: ReportLang,
+  windowDays = 14,
 ): EffectiveRowEconomics {
   const zh = lang === "zh";
   const spend = g.totalSpendMicroUsd;
+
+  if (bound.status === "verified_blocked") {
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: spend !== null ? [spend, spend] : null,
+      savingsRangeMicroUsd: spend !== null ? [0, 0] : null,
+      basis: "verified_blocked",
+      basisLabel: zh ? "实测拦截" : "Blocked",
+    };
+  }
+
+  // Tier 1 (Highest Accuracy): Multi-Day Chronological Replay (`trimto replay`)
+  if (bound.status === "verified_ship" && bound.replayApproved.length > 0) {
+    const bestR = bound.replayApproved[0];
+    const vd = bestR.rc.verdict;
+    const pct = Math.abs(vd.dailyDeltaPct);
+    const windowSavFromReplay = Math.round(Math.abs(vd.dailyDeltaMicroUsd) * Math.max(1, windowDays));
+    if (spend !== null && spend > 0) {
+      const sav = Math.min(spend, windowSavFromReplay);
+      const after = Math.max(0, spend - sav);
+      return {
+        spendMicroUsd: spend,
+        afterRangeMicroUsd: [after, after],
+        savingsRangeMicroUsd: [sav, sav],
+        basis: "verified_calibrated",
+        basisLabel: zh ? `多日回放 -${pct.toFixed(1)}%` : `Timeline -${pct.toFixed(1)}%`,
+      };
+    }
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: null,
+      savingsRangeMicroUsd: null,
+      basis: "verified_sample",
+      pctOnlyLabel: `-${pct.toFixed(1)}%`,
+      basisLabel: zh ? `${bestR.replay.daysCovered}天全量回放` : `${bestR.replay.daysCovered}d timeline`,
+    };
+  }
 
   if (bound.status === "verified_ship" && bound.approved.length > 0) {
     const best = bound.approved[0];
@@ -338,16 +434,6 @@ function resolveEffectiveRowEconomics(
     }
   }
 
-  if (bound.status === "verified_blocked") {
-    return {
-      spendMicroUsd: spend,
-      afterRangeMicroUsd: spend !== null ? [spend, spend] : null,
-      savingsRangeMicroUsd: spend !== null ? [0, 0] : null,
-      basis: "verified_blocked",
-      basisLabel: zh ? "实测拦截" : "Blocked",
-    };
-  }
-
   const after = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
   return {
     spendMicroUsd: spend,
@@ -363,28 +449,45 @@ function buildRowVerificationLine(bound: BoundVerificationSummary, lang: ReportL
   kind: "go" | "no" | "warn" | "none";
 } {
   const zh = lang === "zh";
-  if (bound.benches.length === 0) return { text: "", kind: "none" };
+  if (bound.benches.length === 0 && bound.replays.length === 0) return { text: "", kind: "none" };
 
-  if (bound.approved.length > 0) {
-    const best = bound.approved[0];
-    const s = best.rc.summary;
-    const extraApproved =
-      bound.approved.length > 1
-        ? zh
-          ? `（共 ${bound.approved.length} 项可行）`
-          : ` (${bound.approved.length} approved)`
-        : "";
-    const rejPart =
-      bound.rejected.length > 0
-        ? zh
-          ? `；另 ${bound.rejected.length} 项已拦截`
-          : `; ${bound.rejected.length} rejected`
-        : "";
-    const featPrefix = bound.benches.length > 1 ? `${best.bench.feature}: ` : "";
+  if (bound.status === "verified_blocked" && bound.replays.length > 0 && bound.replayApproved.length === 0) {
+    const topRej = bound.replayRejected[0];
+    const why = topRej
+      ? topRej.rc.verdict.reasons.map((r) => localizeReplayReason(r, lang)).join("；")
+      : "";
     const text = zh
-      ? `实测可行：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}）${extraApproved}${rejPart}`
-      : `Verified: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal})${extraApproved}${rejPart}`;
-    return { text, kind: "go" };
+      ? `多日回放拦截（账单未降反贵或无收益）：${why}`
+      : `Blocked by multi-day timeline replay: ${why}`;
+    return { text, kind: "no" };
+  }
+
+  if (bound.status === "verified_ship") {
+    const bits: string[] = [];
+    if (bound.replayApproved.length > 0) {
+      const br = bound.replayApproved[0];
+      const v = br.rc.verdict;
+      bits.push(
+        zh
+          ? `${br.replay.daysCovered}天回放：${br.rc.summary.description ?? br.rc.summary.name}（-${formatUsd(Math.abs(v.dailyDeltaMicroUsd))}/天，${v.dailyDeltaPct.toFixed(1)}%）`
+          : `${br.replay.daysCovered}d replay: ${br.rc.summary.description ?? br.rc.summary.name} (-${formatUsd(Math.abs(v.dailyDeltaMicroUsd))}/d, ${v.dailyDeltaPct.toFixed(1)}%)`,
+      );
+    }
+    if (bound.approved.length > 0) {
+      const best = bound.approved[0];
+      const s = best.rc.summary;
+      const featPrefix = bound.benches.length > 1 ? `${best.bench.feature}: ` : "";
+      bits.push(
+        zh
+          ? `${bound.replayApproved.length > 0 ? "质量回放" : "实测可行"}：${featPrefix}${variantDisplayName(s)}（${s.passed}/${s.total} 通过，核心 ${s.criticalPassed}/${s.criticalTotal}）`
+          : `${bound.replayApproved.length > 0 ? "Quality" : "Verified"}: ${featPrefix}${variantDisplayName(s)} (${s.passed}/${s.total} pass, crit ${s.criticalPassed}/${s.criticalTotal})`,
+      );
+    }
+    const rejTotal = bound.rejected.length + bound.replayRejected.length;
+    if (rejTotal > 0) {
+      bits.push(zh ? `另 ${rejTotal} 项已拦截` : `${rejTotal} rejected`);
+    }
+    return { text: bits.join(zh ? "；" : "; "), kind: "go" };
   }
 
   if (bound.tradeoffs.length > 0) {
@@ -418,8 +521,9 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
   const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
   const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
-  const byRef = bindVerifications(allMajor, verifications);
-  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0);
+  const replays = report.replays ?? [];
+  const byRef = bindVerifications(allMajor, verifications, replays);
+  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0 || b.replays.length > 0);
   const lines: string[] = [];
 
   lines.push(
@@ -530,7 +634,7 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
     for (const g of allMajor) {
       const bound = byRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
-      const eff = resolveEffectiveRowEconomics(g, bound, lang);
+      const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
       const titleCell = vLine.text ? `**${escapeMd(g.title)}**<br/>${escapeMd(vLine.text)}` : `**${escapeMd(g.title)}**`;
       const savCell =
         eff.basis === "verified_blocked"
@@ -563,7 +667,7 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
 
   for (const g of allMajor) {
     const bound = byRef.get(g.refNum)!;
-    const eff = resolveEffectiveRowEconomics(g, bound, lang);
+    const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
     const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
     const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
     const savStr = eff.savingsRangeMicroUsd
@@ -600,9 +704,18 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
     }
     lines.push("");
 
-    if (bound.benches.length > 0) {
-      lines.push(`**${zh ? "(4) 实测回放验收（trimto bench）" : "(4) Replay Verification Results (trimto bench)"}**`);
+    if (bound.benches.length > 0 || bound.replays.length > 0) {
+      lines.push(`**${zh ? "(4) 实测回放验收（trimto replay / bench）" : "(4) Replay Verification Results (trimto replay / bench)"}**`);
       lines.push("");
+      for (const r of bound.replays) {
+        const fit = r.baselineFitErrorPct !== null ? `${r.baselineFitErrorPct >= 0 ? "+" : ""}${r.baselineFitErrorPct.toFixed(2)}%` : "n/a";
+        lines.push(`- **[${zh ? "多日账单回放" : "Multi-Day Cost Replay"}] ${r.title ?? r.feature}** (${r.daysCovered}d, ${r.eventsReplayed.toLocaleString("en-US")} events, fit ${fit}, $0 LLM cost):`);
+        for (const rc of rankReplayCandidates(r)) {
+          const v = rc.verdict;
+          const sign = v.dailyDeltaMicroUsd >= 0 ? "+" : "-";
+          lines.push(`  - **[${replayVerdictLabel(v.verdict, lang)}] ${rc.summary.description ?? rc.summary.name}**: ${formatUsd(rc.summary.dailyCostMicroUsd)}/d (${sign}${formatUsd(Math.abs(v.dailyDeltaMicroUsd))}/d, ${v.dailyDeltaPct >= 0 ? "+" : ""}${v.dailyDeltaPct.toFixed(1)}%) — ${v.reasons.map((x) => localizeReplayReason(x, lang)).join(zh ? "；" : "; ")}`);
+        }
+      }
       for (const v of bound.benches) {
         lines.push(`- **${v.title ?? v.feature}** (Run \`${v.runId}\`, ${v.baseline.total} ${zh ? "条用例" : "cases"}, ${formatUsd(v.totalSpendMicroUsd)} ${zh ? "实测开销" : "bench spend"}):`);
         for (const rc of rankCandidates(v)) {
@@ -736,7 +849,7 @@ function renderImpactSvg(
     .map((g, idx) => {
       const y = 22 + idx * rowH;
       const bound = byRef.get(g.refNum)!;
-      const eff = resolveEffectiveRowEconomics(g, bound, lang);
+      const eff = resolveEffectiveRowEconomics(g, bound, lang, windowDays);
       const spend = g.totalSpendMicroUsd ?? 0;
       const afterTuple = eff.afterRangeMicroUsd;
       const afterLo = afterTuple ? afterTuple[0] : spend;
@@ -808,6 +921,85 @@ function verdictPill(v: BenchVariantVerdict["verdict"], lang: ReportLang): strin
           ? "b-med"
           : "b-low";
   return `<span class="badge ${cls}">${verdictLabel(v, lang)}</span>`;
+}
+
+function replayVerdictPill(v: ReplayVariantVerdict["verdict"], lang: ReportLang): string {
+  const cls =
+    v === "COST_VERIFIED"
+      ? "b-go"
+      : v === "COST_REGRESSION"
+        ? "b-high"
+        : v === "ZERO_IMPACT"
+          ? "b-low"
+          : "b-med";
+  return `<span class="badge ${cls}">${replayVerdictLabel(v, lang)}</span>`;
+}
+
+function renderEmbeddedReplayBlockHtml(r: ReplayResult, lang: ReportLang): string {
+  const zh = lang === "zh";
+  const ranked = rankReplayCandidates(r);
+  const days = Math.max(1 / 24, r.daysCovered);
+  const fitStr =
+    r.baselineFitErrorPct !== null
+      ? `${r.baselineFitErrorPct >= 0 ? "+" : ""}${r.baselineFitErrorPct.toFixed(2)}%`
+      : "—";
+  const baseCw = Math.round(r.baseline.bucketsMicroUsd.cacheWrite / days);
+  const baseOv = Math.round(r.baseline.bucketsMicroUsd.overhead / days);
+
+  const rowsHtml = [
+    `<tr>
+      <td class="nw"><span class="badge b-low">${zh ? "现网基线" : "BASELINE"}</span></td>
+      <td><div><strong>${escapeHtml(r.baseline.description ?? r.baseline.name)}</strong></div><div class="muted-xs"><code>${formatBreakableCode(r.baseline.name)}</code></div></td>
+      <td class="num"><strong>${escapeHtml(formatUsd(r.baseline.dailyCostMicroUsd))}</strong></td>
+      <td class="num muted">—</td>
+      <td class="num">${escapeHtml(formatUsd(baseCw))}</td>
+      <td class="num">${escapeHtml(formatUsd(baseOv))}</td>
+      <td class="num">${r.baseline.warmPrefixEvictions}</td>
+    </tr>`,
+    ...ranked.map(({ summary: c, verdict: v }) => {
+      const cw = Math.round(c.bucketsMicroUsd.cacheWrite / days);
+      const ov = Math.round(c.bucketsMicroUsd.overhead / days);
+      const sign = v.dailyDeltaMicroUsd >= 0 ? "+" : "-";
+      const cls = v.verdict === "COST_VERIFIED" ? "sav" : v.verdict === "COST_REGRESSION" ? "bad" : "muted";
+      const reasonHtml =
+        v.verdict !== "COST_VERIFIED" && v.reasons.length > 0
+          ? `<div class="muted-xs ${cls}" style="margin-top:2px;">${escapeHtml(v.reasons.map((x) => localizeReplayReason(x, lang)).join(zh ? "；" : "; "))}</div>`
+          : "";
+      return `<tr class="${v.verdict === "COST_REGRESSION" ? "row-muted" : ""}">
+        <td class="nw">${replayVerdictPill(v.verdict, lang)}</td>
+        <td><div><strong>${escapeHtml(c.description ?? c.name)}</strong></div><div class="muted-xs"><code>${formatBreakableCode(c.name)}</code></div>${reasonHtml}</td>
+        <td class="num"><strong>${escapeHtml(formatUsd(c.dailyCostMicroUsd))}</strong></td>
+        <td class="num"><strong class="${cls}">${sign}${escapeHtml(formatUsd(Math.abs(v.dailyDeltaMicroUsd)))}</strong><div class="muted-xs ${cls}">${v.dailyDeltaPct >= 0 ? "+" : ""}${v.dailyDeltaPct.toFixed(1)}%</div></td>
+        <td class="num">${escapeHtml(formatUsd(cw))}</td>
+        <td class="num">${escapeHtml(formatUsd(ov))}</td>
+        <td class="num">${c.warmPrefixEvictions}</td>
+      </tr>`;
+    }),
+  ].join("");
+
+  return `
+  <div class="bench-subblock">
+    <div class="bench-subhead">
+      <strong>${escapeHtml(r.title ?? `${r.feature} (${zh ? "多日账单回放" : "Multi-Day Cost Replay"})`)}</strong>
+      <span class="muted-xs">
+        <code>${escapeHtml(r.feature)}</code> · ${r.daysCovered}d · ${r.eventsReplayed.toLocaleString("en-US")} ${zh ? "次调用" : "events"} / ${r.sessionsReplayed.toLocaleString("en-US")} ${zh ? "个会话" : "sessions"} · ${zh ? "基线拟合" : "Baseline fit"} ${escapeHtml(fitStr)} · $0 LLM ${zh ? "费用" : "cost"}
+      </span>
+    </div>
+    <table class="ev-table">
+      <thead>
+        <tr>
+          <th>${zh ? "判定" : "Decision"}</th>
+          <th>${zh ? "策略说明" : "Policy"}</th>
+          <th class="num">${zh ? "日均花费" : "Replay $/d"}</th>
+          <th class="num">${zh ? "较基线变化" : "Delta/d"}</th>
+          <th class="num">${zh ? "缓存写入/天" : "Cache Wr/d"}</th>
+          <th class="num">${zh ? "辅助开销/天" : "Overhead/d"}</th>
+          <th class="num">${zh ? "热窗失效" : "Warm Evict"}</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+  </div>`;
 }
 
 function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string {
@@ -982,13 +1174,16 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const buckets = buildCostBuckets(report.overall, lang);
   const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
-  const byRef = bindVerifications(allMajor, verifications);
-  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0);
+  const replays = report.replays ?? [];
+  const byRef = bindVerifications(allMajor, verifications, replays);
+  const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0 || b.replays.length > 0);
 
   // Compute progress KPIs against audit findings
   const needReplayGroups = allMajor.filter((g) => g.verificationGate === "replay_required");
   const noReplayCount = allMajor.filter((g) => g.verificationGate === "infra").length;
-  const verifiedBoundGroups = allMajor.filter((g) => (byRef.get(g.refNum)?.benches.length ?? 0) > 0);
+  const verifiedBoundGroups = allMajor.filter(
+    (g) => (byRef.get(g.refNum)?.benches.length ?? 0) > 0 || (byRef.get(g.refNum)?.replays.length ?? 0) > 0,
+  );
   const feasibleGroupCount = verifiedBoundGroups.filter(
     (g) => byRef.get(g.refNum)?.status === "verified_ship",
   ).length;
@@ -1060,7 +1255,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     ...allMajor.map((g) => {
       const bound = byRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
-      const eff = resolveEffectiveRowEconomics(g, bound, lang);
+      const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
       const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
       const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
       const vSubHtml = vLine.text
@@ -1132,8 +1327,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
 
   const statusLegendHtml = `<p class="static-note">${
     zh
-      ? `<strong>口径说明：</strong>全表花费与可省金额均统一为 <strong>${wDays} 天</strong>窗口；凡已通过 <code>trimto bench</code> 实测验证的条目，表中的「优化后花费」与「预计可省」均已直接更新为<strong>实测校准值</strong>（下方标注「实测校准 -X%」），尚未回放的条目保留「理论估算」标注。30 天月度折算详见第 3 节各项「(4) 实测回放验收」。`
-      : `<strong>Accounting note:</strong> All spend and savings columns use the same <strong>${wDays}-day</strong> window. Verified items display <strong>trace-calibrated bench values</strong> in-place (tagged <code>Verified -X%</code>); unverified items keep static/trace estimates (tagged <code>Estimated</code>). 30-day annualized projections appear inside each finding's Section (4).`
+      ? `<strong>口径说明：</strong>全表花费与可省金额均统一为 <strong>${wDays} 天</strong>窗口；凡已通过多日时序回放 (<code>trimto replay</code>) 或质量实测 (<code>trimto bench</code>) 验证的条目，表中的「优化后花费」与「预计可省」均已直接更新为<strong>实测值</strong>（下方标注「多日回放 -X%」或「实测校准 -X%」），尚未回放的条目保留「理论估算」标注。详细双门禁回放证据见第 3 节各项「(4) 验收」。`
+      : `<strong>Accounting note:</strong> All spend and savings columns use the same <strong>${wDays}-day</strong> window. Verified items display <strong>multi-day replay</strong> (<code>Timeline -X%</code>) or <strong>trace-calibrated bench</strong> (<code>Verified -X%</code>) values in-place; unverified items keep static/trace estimates (tagged <code>Estimated</code>). Full Dual-Gate evidence appears inside each finding's Section (4).`
   }</p>`;
 
   // 3. Root-Cause & Verification Deep Dive (with (4) embedded bench right inside each 3.X!)
@@ -1172,7 +1367,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const dossiersHtml = allMajor
     .map((g, gIdx) => {
       const bound = byRef.get(g.refNum)!;
-      const eff = resolveEffectiveRowEconomics(g, bound, lang);
+      const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
       const isVerify = g.verificationGate === "replay_required";
       const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
       const afterStr = fmtRangeTuple(eff.afterRangeMicroUsd);
@@ -1266,9 +1461,22 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
           </div>`;
 
       const embeddedBenchHtml =
-        bound.benches.length > 0
+        bound.benches.length > 0 || bound.replays.length > 0
           ? `<div class="dossier-ev bench-dossier-aligned">
-              <div class="sub-part-lbl">${zh ? "(4) 实测回放验收（trimto bench）" : "(4) Replay Verification Results (trimto bench)"}</div>
+              <div class="sub-part-lbl">${
+                bound.replays.length > 0 && bound.benches.length > 0
+                  ? zh
+                    ? "(4) 双门禁回放验收（多日账单回放 trimto replay + 质量回放 trimto bench）"
+                    : "(4) Dual-Gate Verification (Multi-Day Cost Replay + Quality Bench)"
+                  : bound.replays.length > 0
+                    ? zh
+                      ? "(4) 多日时序账单回放验收（trimto replay · $0 LLM 费用）"
+                      : "(4) Multi-Day Cost Replay Verification (trimto replay)"
+                    : zh
+                      ? "(4) 实测回放验收（trimto bench）"
+                      : "(4) Replay Verification Results (trimto bench)"
+              }</div>
+              ${bound.replays.map((r) => renderEmbeddedReplayBlockHtml(r, lang)).join("")}
               ${bound.benches.map((b) => renderEmbeddedBenchBlockHtml(b, lang)).join("")}
             </div>`
           : "";

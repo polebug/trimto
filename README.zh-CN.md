@@ -8,7 +8,7 @@ TrimTo 不入侵生产网关、不绑定托管 SaaS，用零 LLM 成本的确定
 
 1. **钱花在哪**：将代码里的 LLM 调用点（精确到 `file:line`）与运行日志交叉关联，按业务模块 / `functionId`、模型、Token 构成拆账。
 2. **哪里多花了钱 & 怎么改**：`D1`–`D7` 七大确定性检测器定位 Prompt 缓存失效、缺少 `cacheControl`、1h TTL 误用、冷历史反复缓存写入、多步 Agent 失控循环、工具超大输出放大、全量工具 Schema 膨胀、旗舰模型错配、嵌套重试风暴、长上下文阶梯涨价与遥测盲区。
-3. **改完省多少 & 质量掉没掉**：将回放 A/B 验证（`trimto bench`）直接绑定到对应诊断根因（`targetRootKey`），用确定性断言与**核心用例硬否决**把结果回填至**同一份四段式矢量 A4 PDF 终版报告**（`已实测 · 可行` / `已实测 · 拦截` / `待实测` / `无需回放`）。
+3. **改完省多少 & 质量掉没掉**：**双门禁验证闭环** —— **门禁 1（`trimto replay`，\$0 LLM 费用）**在 3–7 天真实时序会话上运行有状态前缀缓存 + TTL 状态机，抓出单样本 bench 看不见的热窗前缀失效反贵和 `\$0/天` 伪优化；**门禁 2（`trimto bench`）**在真实模型上跑核心用例硬否决守住质量底线，最终合流至**同一份四段式矢量 A4 PDF 终版报告**（`已实测 · 可行` / `已实测 · 拦截` / `待实测` / `无需回放`）。
 
 ---
 
@@ -32,7 +32,9 @@ TrimTo 绝不静默读取 `.env` 密钥，也绝不未经同意连接数据库�
                    └─ 不提供任何日志 ───────────────────► 【仅静态代码分析】
        │
        ▼
-5. 针对高收益项跑回放 A/B 验证（trimto bench）──► 输出同一份终版 A4 PDF 报告
+5. 上线前双门禁验证 ──► 输出同一份终版 A4 PDF 报告
+       ├── 门禁 1：多日时序账单回放（`trimto replay`，\$0 LLM 费用 · 5m/1h 缓存 TTL 状态机 + 基线拟合校验）
+       └── 门禁 2：语义质量回放（`trimto bench`，真实 LLM + 核心用例硬否决）
 ```
 
 ---
@@ -96,13 +98,16 @@ CLI 会按 4 步交互式引导你完成诊断：
    - `[3]` **不同意 / 暂无日志**：执行 **纯静态代码分析**；
 4. 输出矢量 A4 PDF 报告至 `.trimto/reports/audit-<timestamp>.pdf`。
 
-后续如需对候选降本方案做上线前回放验证：
+后续如需对模型/缓存/压缩/窗口/步数策略做上线前**双门禁验证**：
 
 ```bash
-npx -y github:polebug/trimto init . --traces traces.csv                                # 生成绑定根因与受影响占比的 trimto.yaml 与示例用例
-# 按实际业务补充 .trimto/cases.jsonl，配置模型 API Key（adapter: replay）或本地脚本（adapter: command）
-npx -y github:polebug/trimto bench . --traces traces.csv                               # 跑隔离 A/B 回放 + 核心用例硬否决 + 生产口径校准
-npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs --lang zh -o final-report.zh.pdf
+npx -y github:polebug/trimto init . --traces traces.csv                                # 生成 trimto-replay.yaml 与 trimto.yaml
+# 门禁 1（$0 LLM 费用）：回放 3-7 天真实会话流，验证净省钱且无热窗前缀失效反贵
+npx -y github:polebug/trimto replay . --traces traces.csv
+# 门禁 2（质量验收）：按业务补充 .trimto/cases.jsonl，验证核心用例零退化
+npx -y github:polebug/trimto bench . --traces traces.csv
+# 将两道门禁结果合并回同一份终版 PDF 报告
+npx -y github:polebug/trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs --lang zh -o final-report.zh.pdf
 ```
 
 > **不想连自己的仓库，想 10 秒先看报告效果？（离线 Demo，零 API Key）**
@@ -118,11 +123,13 @@ npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs --
 |---|---|
 | `trimto audit [path]` | 权限优先交互式诊断（日志 + 代码联合分析，或降级静态分析）并输出 A4 PDF |
 | `trimto scan [path]` | 只读 AST 盘点 LLM 调用点、日志源与查询入口 |
-| `trimto init [path]` | 生成绑定根因的 `trimto.yaml` 与 `.trimto/cases.jsonl` 模板 |
-| `trimto bench [path]` | 执行隔离回放 A/B 验收（`IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE`） |
+| `trimto init [path]` | 生成 `trimto-replay.yaml`（多日账单回放）、`trimto.yaml` 与 `.trimto/cases.jsonl` 模板 |
+| `trimto replay [path] --traces <file>` | 门禁 1（\$0 LLM 费用）：多日有状态前缀缓存 + TTL 时序账单回放与基线拟合校验 |
+| `trimto bench [path]` | 门禁 2：隔离语义质量回放 A/B 验收 + 核心用例硬否决 |
 | `trimto setup-host --all` | 安装 Claude Code / Codex CLI / `agy` Skill 并打印 MCP 注册命令 |
 | `trimto demo -o demo.pdf` | 离线多语言示例项目 + 合成日志 + 根因绑定回放验收 |
 | `--traces <file>` | 直接指定已导出的日志文件（JSONL / CSV / OTel `gen_ai.*` / Langfuse / PostHog / Helicone） |
+| `--replay <path>` | 将 `trimto replay` 产出的 `result.json` 或 `.trimto/replays` 目录合并进终版报告 |
 | `--bench <path>` | 将 `trimto bench` 产出的 `result.json` 或 `.trimto/runs` 目录合并进同一份终版报告 |
 | `--static` | 跳过交互式授权询问，直接执行纯静态代码扫描 |
 | `--share` | 一键脱敏（隐藏仓库名、文件路径、模块名、Trace/用例 ID），便于公开分享 |

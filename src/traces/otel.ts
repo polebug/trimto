@@ -185,6 +185,16 @@ export function parseOtelJson(
         eventId: span.spanId ?? `otel-${i + 1}`,
         timestampMs: startMs,
         traceId: span.traceId,
+        sessionId:
+          typeof attrs["gen_ai.conversation.id"] === "string"
+            ? attrs["gen_ai.conversation.id"]
+            : typeof attrs["session.id"] === "string"
+              ? attrs["session.id"]
+              : typeof attrs["langfuse.session.id"] === "string"
+                ? attrs["langfuse.session.id"]
+                : typeof attrs["ai.telemetry.metadata.sessionId"] === "string"
+                  ? attrs["ai.telemetry.metadata.sessionId"]
+                  : undefined,
         feature: serviceName ?? (typeof attrs["ai.telemetry.metadata.surface"] === "string" ? attrs["ai.telemetry.metadata.surface"] : undefined),
         functionId:
           typeof attrs["ai.telemetry.functionId"] === "string"

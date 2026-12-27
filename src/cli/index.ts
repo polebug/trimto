@@ -12,30 +12,61 @@ import { loadBenchConfig, scaffoldBenchConfig } from "../bench/config.js";
 import { runBench } from "../bench/orchestrator.js";
 import { runBuiltInDemo } from "../demo/index.js";
 import { startMcpServer } from "../mcp/server.js";
+import { loadReplayConfig, runReplay, scaffoldReplayConfig } from "../replay/index.js";
 import type { ReportLang } from "../report/explain.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
 import { renderBenchHtml, renderBenchMarkdown } from "../report/render-bench.js";
+import { renderReplayHtml, renderReplayMarkdown } from "../report/render-replay.js";
 import {
   renderAuditTerminal,
   renderBenchTerminal,
+  renderReplayTerminal,
   renderScanTerminal,
 } from "../report/render-terminal.js";
 import { scanRepository } from "../scanner/index.js";
 import { type HostClient, setupHostIntegrations } from "./setup-host.js";
 
+const REPEATABLE_FLAGS = new Set(["bench", "replay"]);
+
+function assignFlag(
+  flags: Record<string, string | boolean | string[]>,
+  key: string,
+  value: string | boolean,
+): void {
+  if (REPEATABLE_FLAGS.has(key) && typeof value === "string") {
+    const cur = flags[key];
+    if (Array.isArray(cur)) cur.push(value);
+    else if (typeof cur === "string") flags[key] = [cur, value];
+    else flags[key] = [value];
+    return;
+  }
+  flags[key] = value;
+}
+
+function getFlagList(flags: Record<string, string | boolean | string[]>, key: string): string[] | undefined {
+  const v = flags[key];
+  const raw = Array.isArray(v) ? v : typeof v === "string" ? [v] : [];
+  const items = raw
+    .flatMap((s) => s.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return items.length > 0 ? items : undefined;
+}
+
 function parseArgs(argv: string[]): {
   command: string;
   positionals: string[];
-  flags: Record<string, string | boolean>;
+  flags: Record<string, string | boolean | string[]>;
 } {
-  const flags: Record<string, string | boolean> = {};
+  const flags: Record<string, string | boolean | string[]> = {};
   const positionals: string[] = [];
   let command = "audit";
   const knownCommands = new Set([
     "scan",
     "audit",
     "init",
+    "replay",
     "bench",
     "mcp",
     "setup-host",
@@ -58,15 +89,15 @@ function parseArgs(argv: string[]): {
     } else if (tok.startsWith("--")) {
       const eq = tok.indexOf("=");
       if (eq >= 0) {
-        flags[tok.slice(2, eq)] = tok.slice(eq + 1);
+        assignFlag(flags, tok.slice(2, eq), tok.slice(eq + 1));
       } else {
         const key = tok.slice(2);
         const next = argv[i + 1];
         if (next && !next.startsWith("-") && !["no-pdf", "share", "json", "static", "claude", "codex", "agy", "all", "include-tests"].includes(key)) {
-          flags[key] = next;
+          assignFlag(flags, key, next);
           i += 1;
         } else {
-          flags[key] = true;
+          assignFlag(flags, key, true);
         }
       }
     } else {
@@ -82,15 +113,17 @@ function printHelp(): void {
 Usage:
   trimto scan [path]                     Scan TS/JS & Python codebase for LLM callsites & log sources
   trimto audit [path] [--traces <file>]  Audit Code × Runtime Traces & export Vector A4 PDF (default: en)
-  trimto init [path]                     Scaffold trimto.yaml & starter replay cases
-  trimto bench [path] [--config <file>]  Run isolated Replay A/B verification with 4-tier verdict
+  trimto init [path]                     Scaffold trimto.yaml (quality bench) & trimto-replay.yaml (multi-day replay)
+  trimto replay [path] --traces <file>   Multi-day chronological cost & prefix-cache TTL replay ($0 LLM cost)
+  trimto bench [path] [--config <file>]  Run isolated quality Replay A/B verification with critical-case hard veto
   trimto mcp                             Start read-only MCP stdio server for Claude Code / Codex / agy
   trimto setup-host [--all|--claude|--codex|--agy]  Install host Skill & print MCP snippet
   trimto demo [--out <path>]             Run offline multi-language fixture showcase
 
 Common flags:
   --traces <file>       Runtime LLM trace export (JSONL, CSV, OTel gen_ai.*, Langfuse, PostHog, Helicone)
-  --bench <path>        Merge completed trimto bench result.json (or runs dir) into one unified final report
+  --replay <path>       Merge completed trimto replay result.json (or runs dir) into unified final report
+  --bench <path>        Merge completed trimto bench result.json (or runs dir) into unified final report
   --static              Skip interactive log-access prompt and run static-only code analysis
   --window <days>       Lookback window in days (default: inferred from traces or 14)
   --lang <en|zh>        Report language (default: en)
@@ -391,19 +424,15 @@ async function main(): Promise<void> {
     }
 
     const windowDays = typeof flags.window === "string" ? Number(flags.window) : undefined;
-    const benchPaths =
-      typeof flags.bench === "string" && flags.bench.trim()
-        ? flags.bench
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : undefined;
+    const benchPaths = getFlagList(flags, "bench");
+    const replayPaths = getFlagList(flags, "replay");
     const report = runAudit({
       projectPath: targetPath,
       scan,
       tracesPath,
       tracesText,
       benchPaths,
+      replayPaths,
       windowDays: windowDays && Number.isFinite(windowDays) ? windowDays : undefined,
       share,
       includeTests: Boolean(flags["include-tests"]),
@@ -441,14 +470,63 @@ async function main(): Promise<void> {
     const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
     const audit = runAudit({ projectPath: targetPath, tracesPath });
     const { configPath, casesPath } = scaffoldBenchConfig(targetPath, audit, outFlag);
-    process.stdout.write(`✔ Scaffolded replay benchmark config → ${configPath}\n`);
-    process.stdout.write(`✔ Starter replay cases → ${casesPath}\n`);
+    const { configPath: replayCfgPath } = scaffoldReplayConfig(targetPath, audit);
+    process.stdout.write(`✔ Scaffolded quality bench config → ${configPath}\n`);
+    process.stdout.write(`✔ Starter quality cases → ${casesPath}\n`);
+    process.stdout.write(`✔ Scaffolded multi-day timeline replay config → ${replayCfgPath}\n`);
     process.stdout.write(
-      `\nNext steps:\n` +
-        `  1. Replace the starter examples in .trimto/cases.jsonl with real anonymized edge cases & critical assertions.\n` +
-        `  2. Set your provider API key (for adapter: replay) or switch to adapter: command for your local runner.\n` +
-        `  3. Run \`trimto bench . --traces <file>\` for production-calibrated monthly savings, then merge via \`trimto audit . --traces <file> --bench .trimto/runs\`.\n`,
+      `\nNext steps (Dual-Gate Verification):\n` +
+        `  1. Gate 1 (Multi-day cost replay, $0 LLM cost): \`trimto replay . --traces <file>\`\n` +
+        `  2. Gate 2 (Quality replay): customize .trimto/cases.jsonl, then \`trimto bench . --traces <file>\`\n` +
+        `  3. Merge both into ONE final PDF: \`trimto audit . --traces <file> --replay .trimto/replays --bench .trimto/runs\`\n`,
     );
+    return;
+  }
+
+  if (command === "replay") {
+    const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
+    if (!tracesPath) {
+      throw new Error("trimto replay requires --traces <file> (3-7 days of timestamped LLM usage traces).");
+    }
+    const cfgPath = resolve(
+      typeof flags.config === "string" && flags.config ? flags.config : join(targetPath, "trimto-replay.yaml"),
+    );
+    const config = loadReplayConfig(cfgPath);
+    const windowDays = typeof flags.window === "string" ? Number(flags.window) : undefined;
+    const outDir =
+      typeof flags["out-dir"] === "string" && flags["out-dir"]
+        ? resolve(flags["out-dir"])
+        : join(targetPath, ".trimto/replays");
+    const artifacts = runReplay({
+      projectPath: targetPath,
+      tracesPath,
+      config,
+      windowDays: windowDays && Number.isFinite(windowDays) ? windowDays : undefined,
+      outDir,
+      lang,
+      noPdf,
+      share,
+    });
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(artifacts.result, null, 2)}\n`);
+      return;
+    }
+    process.stdout.write(renderReplayTerminal(artifacts.result));
+    if (artifacts.pdfPath) {
+      process.stdout.write(`\n✔ Wrote replay report → ${artifacts.pdfPath} (${formatFileSize(artifacts.pdfPath)})\n`);
+    }
+    if (outFlag) {
+      const written = writeReportOutput(
+        outFlag,
+        {
+          html: renderReplayHtml(artifacts.result, lang),
+          md: renderReplayMarkdown(artifacts.result, lang),
+          json: JSON.stringify(artifacts.result, null, 2),
+        },
+        typeof flags.format === "string" ? flags.format : undefined,
+      );
+      process.stdout.write(`✔ Copied replay report → ${written.finalPath}\n`);
+    }
     return;
   }
 

@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { AuditReport, BenchResult, BucketBreakdown } from "./types.js";
+import type { AuditReport, BenchResult, BucketBreakdown, ReplayResult } from "./types.js";
 
 class RedactionMap {
   private readonly files = new Map<string, string>();
@@ -209,6 +209,7 @@ export function redactAuditReport(report: AuditReport): AuditReport {
       },
     })),
     verifications: report.verifications?.map((v) => redactBenchWithMap(v, map)),
+    replays: report.replays?.map((r) => redactReplayWithMap(r, map)),
   };
 }
 
@@ -267,4 +268,33 @@ function redactBenchWithMap(result: BenchResult, map: RedactionMap): BenchResult
 
 export function redactBenchResult(result: BenchResult): BenchResult {
   return redactBenchWithMap(result, new RedactionMap(result.projectPath));
+}
+
+function redactReplayWithMap(result: ReplayResult, map: RedactionMap): ReplayResult {
+  const feat = map.feature(result.feature);
+  const fnId = result.functionId ? map.feature(result.functionId) : undefined;
+  return {
+    ...result,
+    projectPath: "<project>",
+    traceSourcePath: "<traces>",
+    feature: feat,
+    functionId: fnId,
+    title: result.title ? map.scrubText(result.title) : undefined,
+    baseline: {
+      ...result.baseline,
+      description: result.baseline.description ? map.scrubText(result.baseline.description) : undefined,
+    },
+    candidates: result.candidates.map((c) => ({
+      ...c,
+      description: c.description ? map.scrubText(c.description) : undefined,
+    })),
+    verdicts: result.verdicts.map((v) => ({
+      ...v,
+      reasons: v.reasons.map((r) => map.scrubText(r)),
+    })),
+  };
+}
+
+export function redactReplayResult(result: ReplayResult): ReplayResult {
+  return redactReplayWithMap(result, new RedactionMap(result.projectPath));
 }

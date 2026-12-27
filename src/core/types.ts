@@ -301,6 +301,8 @@ export interface AuditReport {
   readonly findings: Finding[];
   /** Optional completed Replay A/B verification runs merged into this unified report. */
   readonly verifications?: BenchResult[];
+  /** Optional multi-day chronological timeline replay results (trimto replay) merged into this report. */
+  readonly replays?: ReplayResult[];
 }
 
 // ── Replay A/B Benchmark Types (M2) ──
@@ -472,4 +474,119 @@ export interface BenchResult {
   readonly baseline: BenchVariantSummary;
   readonly candidates: BenchVariantSummary[];
   readonly verdicts: BenchVariantVerdict[];
+}
+
+// ── Multi-Day Chronological Timeline Cost Replay Types (`trimto replay`) ──
+
+export type ReplayVerdictKind =
+  | "COST_VERIFIED"
+  | "ZERO_IMPACT"
+  | "COST_REGRESSION"
+  | "MODEL_MISMATCH";
+
+export type ReplayCapability = "cross_session" | "intra_run" | "single_event";
+
+export type ReplayBuiltinRuleKind =
+  | "baseline"
+  | "cache_ttl"
+  | "cold_compaction"
+  | "window_cut"
+  | "long_context_cap"
+  | "step_cap"
+  | "model_swap";
+
+export interface ReplayPolicyConfig {
+  readonly name: string;
+  readonly description?: string;
+  readonly adapter: "builtin" | "command";
+  /** For adapter="builtin": built-in counterfactual policy rule. */
+  readonly rule?: ReplayBuiltinRuleKind;
+  /** For adapter="command": local script piped chronological session JSONL on stdin, outputting per-event decisions JSONL on stdout. */
+  readonly command?: string;
+  readonly env?: Record<string, string>;
+  readonly cwd?: string;
+  /** Rule parameters (all optional, used by builtin rules). */
+  readonly cacheTtl?: "5m" | "1h";
+  readonly triggerTokens?: number;
+  readonly targetPrefixTokens?: number;
+  readonly summaryTokens?: number;
+  readonly preserveWarmCache?: boolean;
+  readonly maxSteps?: number;
+  readonly model?: string;
+  readonly overheadCostPerTriggerUsd?: number;
+}
+
+export interface ReplayConfig {
+  readonly schemaVersion?: string;
+  readonly feature?: string;
+  readonly functionId?: string;
+  readonly targetRootKey?: string;
+  readonly title?: string;
+  readonly defaultCacheTtl?: "5m" | "1h";
+  /** Maximum acceptable |simulatedBaseline - actualProd| / actualProd before marking MODEL_MISMATCH (default 15%). */
+  readonly maxFitErrorPct?: number;
+  readonly minSavingsPct?: number;
+  readonly minDailySavingsUsd?: number;
+  readonly baseline?: ReplayPolicyConfig;
+  readonly candidates: ReplayPolicyConfig[];
+}
+
+export interface ReplayVariantSummary {
+  readonly name: string;
+  readonly description?: string;
+  readonly adapter: "builtin" | "command";
+  readonly eventsReplayed: number;
+  readonly sessionsReplayed: number;
+  readonly triggeredEvents: number;
+  readonly warmHits: number;
+  readonly warmPrefixEvictions: number;
+  readonly coldMisses: number;
+  readonly cliffEvents: number;
+  readonly totalCostMicroUsd: number;
+  readonly dailyCostMicroUsd: number;
+  readonly bucketsMicroUsd: {
+    readonly uncachedInput: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+    readonly output: number;
+    readonly cliffSurcharge: number;
+    readonly overhead: number;
+  };
+  readonly warmPrefixEvictionCostMicroUsd: number;
+}
+
+export interface ReplayVariantVerdict {
+  readonly variantName: string;
+  readonly verdict: ReplayVerdictKind;
+  readonly dailyDeltaMicroUsd: number; // negative = savings, positive = regression
+  readonly dailyDeltaPct: number; // negative = savings, positive = regression
+  readonly monthlyDeltaMicroUsd: number;
+  readonly cacheWriteDailyDeltaMicroUsd: number;
+  readonly overheadDailyDeltaMicroUsd: number;
+  readonly warmPrefixEvictionDelta: number;
+  readonly reasons: string[];
+}
+
+export interface ReplayResult {
+  readonly schemaVersion: "trimto.replay.v1";
+  readonly runId: string;
+  readonly generatedAt: string;
+  readonly projectPath: string;
+  readonly traceSourcePath: string;
+  readonly feature: string;
+  readonly functionId?: string;
+  readonly targetRootKey?: string;
+  readonly title?: string;
+  readonly capability: ReplayCapability;
+  readonly daysCovered: number;
+  readonly eventsReplayed: number;
+  readonly sessionsReplayed: number;
+  /** Actual observed daily spend from trace `cost_usd` (or catalog fallback) for baseline calibration. */
+  readonly actualDailySpendMicroUsd: Value<number>;
+  /** Percentage difference between simulated Baseline daily cost and actual observed daily spend. */
+  readonly baselineFitErrorPct: number | null;
+  readonly maxFitErrorPct: number;
+  readonly baseline: ReplayVariantSummary;
+  readonly candidates: ReplayVariantSummary[];
+  readonly verdicts: ReplayVariantVerdict[];
 }

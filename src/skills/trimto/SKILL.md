@@ -2,56 +2,54 @@
 name: trimto
 description: >-
   Audit an AI engineering codebase (TypeScript/JS & Python) and its runtime LLM
-  usage logs via a strict permission-first flow (scan code -> detect log sinks
-  -> locate query entrypoints -> request user authorization -> combined or
-  code-only audit -> finding-bound replay verification). Compatible with Claude
+  usage logs via a permission-first flow and Dual-Gate Verification (Gate 1:
+  multi-day chronological cost replay with $0 LLM cost via trimto replay;
+  Gate 2: semantic quality replay via trimto bench). Compatible with Claude
   Code, Codex CLI, and agy.
 ---
 
-# TrimTo — AI Engineering LLM Cost Diagnosis & Verification Workflow
+# TrimTo — AI Engineering LLM Cost Diagnosis & Dual-Gate Verification Workflow
 
-Use this skill whenever the user asks to find where an AI application / agent codebase wastes LLM tokens or API spend, optimize prompts/caching/tools/model routing, or verify that a cost optimization did not regress product quality.
+Use this skill whenever the user asks to find where an AI application / agent codebase wastes LLM tokens or API spend, optimize prompts/caching/tools/model routing/compaction, or verify that a cost optimization genuinely saves money in production without breaking quality.
 
 ## Core Principles
 
 1. **Audit the engineering codebase, NOT the developer's IDE logs.** Target the repository's own LLM SDK callsites, prompts, tool schemas, agent loops, and runtime LLM telemetry.
-2. **Deterministic numbers first, semantic judgment second.** Always run TrimTo's deterministic scanner/auditor before reasoning about spend or savings—never guess token totals or dollar numbers by hand.
+2. **Agent handles arbitrary repo schemas & policy glue; TrimTo handles deterministic math.** When a repo uses custom log/table column names, YOU (the agent) read the repo's schema and export/transform into TrimTo's standard CSV/JSONL columns (`timestamp`, `session_id`, `run_id`, `function_id`, `model_id`, `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `cost_usd`). Never guess dollar savings or prefix-cache TTL math by hand — always run TrimTo's deterministic engines.
 3. **Zero silent secret/database access.** Never read `.env` values or query a database/observability API without the user's explicit authorization.
-4. **Verify before shipping — never claim blind savings.** Any optimization that changes model routing, reasoning effort, context/history compaction, tool payload truncation, or step limits MUST be empirically verified via `trimto bench` on representative replay cases with critical-case assertions before rollout.
+4. **Dual-Gate Verification before shipping:**
+   - **Gate 1 — Multi-Day Chronological Cost Replay (`trimto replay`, $0 LLM cost):** For ANY stateful context, compaction, cache TTL, window-move, loop-cap, or model-routing change, replay 3–7 days of real timestamped sessions through TrimTo's stateful Prefix-Cache + TTL simulator FIRST. Verify BOTH that Baseline fits real prod `cost_usd` (`|fitError| <= 15%`) AND that the candidate yields real net `$/day` savings (catching warm-prefix evictions and `$0/day` dead rules that single-shot evals miss!).
+   - **Gate 2 — Semantic Quality Replay (`trimto bench`, real LLM calls):** Verify on representative edge cases with critical-case hard veto that output quality did not regress.
 
 ## Step-by-Step Procedure
 
 ### Step 1: Scan Codebase, Detect Log Sinks & Locate Query Entrypoints
 Run TrimTo's read-only scan FIRST (via MCP `scan_repo`, or CLI `trimto scan . --json`):
-1. **Inventory LLM callsites** (`file:line`, SDK, model, `functionId`, tools, telemetry coverage).
-2. **Check whether runtime logs exist** (`logSources`: database usage tables, OpenTelemetry hooks, Langfuse, PostHog `$ai_generation`, AI Gateway / Helicone, or local trace files).
-3. **Inspect located query entrypoints** (`logSources[].queryEntrypoints`: DB client/ORM init files, SDK setup files, repo query scripts, and env var names from `.env.example` — zero secrets read). If needed, inspect the cited entrypoint file (read-only, never `.env`) so you know the exact read-only query path.
-- **Do NOT jump directly to a static-only report yet**—complete the Step 2 authorization gate first.
+1. Inventory all **LLM callsites** (`file:line`, SDK, model, `functionId`, tools, telemetry coverage).
+2. Inspect detected **`logSources`** and their **`queryEntrypoints`** (DB clients, SDK init files, query scripts, `.env.example` variable names — zero secrets read).
+- **Do NOT jump straight to a static-only report** — complete the Step 2 authorization gate first.
 
 ### Step 2: Request Explicit User Authorization for Runtime Logs (Mandatory Gate)
-Present what Step 1 found:
-- The detected log/telemetry source(s) (`file:line`) and their located **query entrypoint(s)**;
-- The exact **read-only, numeric-only query/export command** (tokens, cost, model, `functionId`, timestamps only — zero prompt text or PII).
-
-Then ask the user to choose:
-- **Approved**: Run the authorized read-only export via that query entrypoint → proceed to **Step 3A (Code + Runtime Logs Combined Audit)**.
-- **Declined** (or no direct access): Offer both fallbacks explicitly:
-  - **Fallback 1 (User supplies logs)**: Ask if the user wants to provide a local exported file (CSV / JSONL / OTel / Langfuse / PostHog) OR **paste raw log text** directly → pass `tracesPath` or `tracesText` into **Step 3A (Code + Runtime Logs Combined Audit)**.
+Present the discovered log source(s), query entrypoint(s), and the exact **read-only, numeric-only query/export command** (tokens, cost, model, `functionId`, `session_id`, timestamps only — zero prompt text or PII). Ask the user to choose:
+- **Approved**: Run the authorized read-only export (aliasing non-standard repo columns via `SQL AS` or a lightweight converter to TrimTo's standard columns) → proceed to **Step 3A**.
+- **Declined**: Offer both fallbacks explicitly:
+  - **Fallback 1 (User supplies logs)**: Accept a local exported file OR pasted raw log text (`tracesPath` / `tracesText`) → proceed to **Step 3A**.
   - **Fallback 2 (No logs)**: Proceed to **Step 3B (Code-Only Static Audit)**.
 
 ### Step 3: Run Diagnosis (`audit_with_traces`)
-- **Step 3A — Code + Runtime Logs Combined Audit**: call `audit_with_traces` with `tracesPath` or `tracesText` (or CLI `trimto audit . --traces <file>`) to produce the full **`<N>d Spend → After Fix → Est. Savings`** report.
-- **Step 3B — Code-Only Static Audit**: call `audit_with_traces` without `tracesPath`/`tracesText` (or CLI `trimto audit . --static`) to report code-level waste and show how to connect telemetry.
-- Classify findings by verification need:
-  - **Requires Replay Verification (`UNVERIFIED`)**: changes to model tier, reasoning budget, prompt/history compaction, tool payload truncation, or agent step caps.
-  - **No Replay Needed (`NO REPLAY`)**: pure engineering/instrumentation fixes that do not alter output semantics (e.g., removing nested manual retry loops, wiring missing `functionId` telemetry, fixing cache-key stability or TTL config).
+- **Step 3A — Code + Runtime Logs Combined Audit**: call `audit_with_traces` with `tracesPath` or `tracesText` (or CLI `trimto audit . --traces <file>`).
+- **Step 3B — Code-Only Static Audit**: call `audit_with_traces` without traces (or CLI `trimto audit . --static`).
 
-### Step 4: Run Finding-Bound Replay A/B Benchmarks (`trimto bench`)
+### Step 4: Dual-Gate Verification (`trimto replay` + `trimto bench`)
 For every `UNVERIFIED` finding worth optimizing:
-- Call `inspect_callsite(path, file, line)` (or read cited files) to design concrete candidate optimizations (plus an optional aggressive control variant to verify the quality gate catches real regressions).
-- Configure `trimto.yaml` (`trimto init --traces <file>`) with `targetRootKey`, `title`, plain-language candidate `description`s, `overheadCostPerCallUsd` (or runner `overheadCostUsd`) when the variant adds summarizer/router/lookup calls, and representative cases in `.trimto/cases.jsonl` with critical assertions (`json_schema`, `tool_called`, `custom_command`).
-- Run `run_bench` (MCP, passing `tracesPath` for trace-anchored calibration) or `trimto bench . --traces <file>` to obtain an isolated `IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE` verdict with production-calibrated monthly savings (never raw unanchored stress-case extrapolation).
+1. **Gate 1 — Multi-Day Chronological Cost Replay (`run_replay` / `trimto replay`, $0 LLM cost)**:
+   - Use `adapter: builtin` for standard policies (`window_cut`, `cold_compaction`, `cache_ttl`, `long_context_cap`, `step_cap`, `model_swap`), OR write a small local glue script (`adapter: command`) that imports the repo's **actual production policy function** so TrimTo simulates the exact code that will ship!
+   - Check `baselineFitErrorPct` (`MODEL_MISMATCH` if uncalibrated) and inspect `COST_VERIFIED` vs `COST_REGRESSION` (warm-prefix evictions, cache-write surges, overhead) vs `ZERO_IMPACT` (`$0/day` rules to delete!).
+   - Drop any policy that fails Gate 1 BEFORE spending LLM tokens on Gate 2!
+2. **Gate 2 — Semantic Quality Replay (`run_bench` / `trimto bench`)**:
+   - Configure `trimto.yaml` (`targetRootKey`, `title`, variant `description`s, `overheadCostPerCallUsd` if applicable) + `.trimto/cases.jsonl` with critical assertions.
+   - Run `run_bench(tracesPath)` or `trimto bench . --traces <file>` to confirm zero critical regressions (`IMPROVED`).
 
 ### Step 5: Generate ONE Unified Final Report & Apply Verified Changes
-- Re-run `audit_with_traces` with `benchPaths` (MCP) or CLI `trimto audit . --traces <file> --bench .trimto/runs -o final-report.pdf` to merge all bench receipts back into **one unified report**, updating every finding row in-place (`VERIFIED · SHIP` / `VERIFIED · BLOCKED` / `UNVERIFIED` / `NO REPLAY`) and embedding detailed `(4) Replay Verification Results` inside each finding dossier.
-- Promote **only** `VERIFIED · SHIP` candidates and safe `NO REPLAY` engineering fixes; explicitly drop `VERIFIED · BLOCKED` candidates.
+- Re-run `audit_with_traces` with `replayPaths` and `benchPaths` (or CLI `trimto audit . --traces <file> --replay .trimto/replays --bench .trimto/runs -o final-report.pdf`).
+- Only promote changes that clear **BOTH** gates (plus safe `NO REPLAY` plumbing fixes); explicitly drop `COST_REGRESSION`, `ZERO_IMPACT`, and quality-`REGRESSED` candidates.

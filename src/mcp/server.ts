@@ -7,6 +7,7 @@ import { runBench } from "../bench/orchestrator.js";
 import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
 import { buildLedger } from "../core/ledger.js";
 import { loadPriceCatalog } from "../core/pricing.js";
+import { loadReplayConfig, runReplay } from "../replay/index.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
 import { scanRepository } from "../scanner/index.js";
@@ -57,6 +58,11 @@ const TOOLS = [
           items: { type: "string" },
           description: "Optional paths to completed trimto bench result.json files or runs directories to merge into one unified final report.",
         },
+        replayPaths: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional paths to completed trimto replay result.json files or replays directories (multi-day chronological cost replay) to merge into one unified final report.",
+        },
         windowDays: { type: "number", description: "Rolling lookback window in days (default: inferred from traces or 14)." },
         lang: { type: "string", enum: ["en", "zh"], description: "Report language (default: en)." },
         outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json)." },
@@ -77,6 +83,22 @@ const TOOLS = [
         line: { type: "number", description: "1-indexed line number of the LLM callsite." },
       },
       required: ["path", "file", "line"],
+    },
+  },
+  {
+    name: "run_replay",
+    description:
+      "Gate 1 verification ($0 LLM cost): replay 3-7 days of timestamped session traces through TrimTo's stateful Prefix-Cache + TTL simulator to prove whether a cache/compaction/window/TTL/step-cap/routing policy actually reduces $/day or causes a warm-prefix eviction regression. Self-calibrates Baseline against actual cost_usd.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target repository." },
+        tracesPath: { type: "string", description: "Path to 3-7 day timestamped runtime traces (CSV/JSONL/OTel/Langfuse/PostHog)." },
+        tracesText: { type: "string", description: "Optional raw trace text instead of tracesPath." },
+        configPath: { type: "string", description: "Path to trimto-replay.yaml (defaults to <path>/trimto-replay.yaml)." },
+        outDir: { type: "string", description: "Optional output directory (defaults to <path>/.trimto/replays)." },
+      },
+      required: ["path"],
     },
   },
   {
@@ -194,11 +216,15 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
     const benchPaths = Array.isArray(args.benchPaths)
       ? args.benchPaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
       : undefined;
+    const replayPaths = Array.isArray(args.replayPaths)
+      ? args.replayPaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+      : undefined;
     const report = runAudit({
       projectPath: repoPath,
       tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
       tracesText: typeof args.tracesText === "string" ? args.tracesText : undefined,
       benchPaths,
+      replayPaths,
       windowDays: typeof args.windowDays === "number" ? args.windowDays : undefined,
       share: Boolean(args.share),
     });
@@ -261,6 +287,36 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
       callsite: matched ?? null,
       sourceExcerpt: excerpt,
       relatedFindings,
+    };
+  }
+
+  if (toolName === "run_replay") {
+    const configPath = resolve(
+      typeof args.configPath === "string" && args.configPath
+        ? args.configPath
+        : resolve(repoPath, "trimto-replay.yaml"),
+    );
+    const config = loadReplayConfig(configPath);
+    const outDir =
+      typeof args.outDir === "string" && args.outDir ? resolve(args.outDir) : resolve(repoPath, ".trimto/replays");
+    const artifacts = runReplay({
+      projectPath: repoPath,
+      tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
+      tracesText: typeof args.tracesText === "string" ? args.tracesText : undefined,
+      config,
+      outDir,
+    });
+    return {
+      runId: artifacts.result.runId,
+      capability: artifacts.result.capability,
+      daysCovered: artifacts.result.daysCovered,
+      eventsReplayed: artifacts.result.eventsReplayed,
+      sessionsReplayed: artifacts.result.sessionsReplayed,
+      baselineFitErrorPct: artifacts.result.baselineFitErrorPct,
+      baselineDailyUsd: artifacts.result.baseline.dailyCostMicroUsd / 1e6,
+      verdicts: artifacts.result.verdicts,
+      pdfPath: artifacts.pdfPath,
+      mdPath: artifacts.mdPath,
     };
   }
 

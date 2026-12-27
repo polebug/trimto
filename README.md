@@ -1,6 +1,6 @@
 # TrimTo
 
-> **Local-first LLM Cost Diagnosis & Cost-vs-Quality Replay Verification for AI Engineering Codebases (TypeScript/JS & Python)** — deterministic CLI + read-only MCP Server + host skills for **Claude Code**, **Codex CLI**, and **`agy`**.
+> **Local-first LLM Cost Diagnosis & Dual-Gate Verification (Multi-Day Cost Replay + Quality Bench) for AI Engineering Codebases (TypeScript/JS & Python)** — deterministic CLI + read-only MCP Server + host skills for **Claude Code**, **Codex CLI**, and **`agy`**.
 
 [中文文档](./README.zh-CN.md)
 
@@ -8,7 +8,9 @@ TrimTo closes the full LLM cost-optimization loop locally — no production prox
 
 1. **Where does LLM spend go?** — Cross-joins your repo's LLM callsites (`file:line`) with runtime usage logs by business feature / `functionId`, model, and token bucket.
 2. **Where is money wasted & how to fix it?** — 7 deterministic detector families (`D1`–`D7`) locate prompt-cache killers, missing Anthropic `cacheControl`, 1h TTL overpays, cold-history cache write thrash, runaway loops, oversized tool outputs, eager tool schemas, flagship over-provisioning, nested retries, long-context cliffs, and telemetry blind spots.
-3. **Did the fix actually save money without breaking quality?** — Finding-bound Replay A/B benchmarks (`trimto bench`) with deterministic assertions and a **critical-case hard veto** merge back into **one unified 4-section Vector A4 PDF** (`VERIFIED · SHIP` / `VERIFIED · BLOCKED` / `UNVERIFIED` / `NO REPLAY`).
+3. **Did the fix actually save money over real traffic without breaking quality?** — **Dual-Gate Verification** merges back into **one unified 4-section Vector A4 PDF** (`VERIFIED · SHIP` / `VERIFIED · BLOCKED` / `UNVERIFIED` / `NO REPLAY`):
+   - **Gate 1 — Multi-Day Chronological Cost Replay (`trimto replay`, `$0` LLM cost)**: Replays several days of real production traces in strict `(session_id, timestamp)` order through a stateful Prefix-Cache + TTL simulator. Calibrates its Baseline against your real billed dollars first, then catches **warm-prefix eviction regressions** (a change that looks cheaper per call yet costs *more* over 4 days) and **$0/day speculative rules**.
+   - **Gate 2 — Isolated Quality Replay (`trimto bench`)**: Runs real A/B prompt/model comparisons with deterministic assertions and a **critical-case hard veto** so savings never ship at the expense of broken outputs.
 
 ---
 
@@ -35,7 +37,10 @@ TrimTo never reads `.env` secrets or queries your database/observability platfor
                      └─ No logs ──────────────────────────────────► Code-Only Static Audit
        │
        ▼
-5. Replay A/B Verification (`trimto bench`) ──► ONE Unified Final A4 PDF Report
+5. Dual-Gate Verification:
+   ├── Gate 1: Multi-Day Chronological Cost Replay (`trimto replay`, $0 LLM cost)
+   └── Gate 2: Isolated Quality Replay (`trimto bench`)
+       └──► ONE Unified Final A4 PDF Report (`--replay` + `--bench`)
 ```
 
 ---
@@ -99,13 +104,21 @@ The CLI walks you interactively through Steps 1–4:
    - `[3]` **Decline / no logs** — **Code-only static audit**;
 4. Writes the Vector A4 PDF report to `.trimto/reports/audit-<timestamp>.pdf`.
 
-Then, to empirically verify proposed model/context/tool changes before shipping:
+Then, to empirically verify proposed model/context/cache/tool changes before shipping:
 
 ```bash
-npx -y github:polebug/trimto init . --traces traces.csv    # Scaffolds trimto.yaml (with targetRootKey & eligibleShare) & .trimto/cases.jsonl
-# Customize cases & runner (provider API key for adapter: replay, or local script for adapter: command)
-npx -y github:polebug/trimto bench . --traces traces.csv   # Runs isolated A/B replay calibrated to real prod spend, cache hit & overhead
-npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs -o final-report.pdf
+# Scaffold both trimto-replay.yaml (Gate 1) and trimto.yaml + .trimto/cases.jsonl (Gate 2)
+npx -y github:polebug/trimto init . --traces traces.csv
+
+# Gate 1 ($0 LLM cost): Multi-day chronological cost & cache-TTL replay
+npx -y github:polebug/trimto replay . --traces traces.csv
+
+# Gate 2: Isolated A/B quality bench (customize cases & runner first)
+npx -y github:polebug/trimto bench . --traces traces.csv
+
+# Merge Gate 1 + Gate 2 into ONE unified final A4 PDF report
+npx -y github:polebug/trimto audit . --traces traces.csv \
+  --replay .trimto/replays --bench .trimto/runs -o final-report.pdf
 ```
 
 > **Preview without a repo (10s offline demo, zero API keys):**
@@ -121,11 +134,13 @@ npx -y github:polebug/trimto audit . --traces traces.csv --bench .trimto/runs -o
 |---|---|
 | `trimto audit [path]` | Interactive permission-first audit (Code × Logs or static fallback) → A4 PDF |
 | `trimto scan [path]` | Fast read-only AST inventory of LLM callsites, log sources & query entrypoints |
-| `trimto init [path]` | Scaffold `trimto.yaml` (`targetRootKey`, `title`, variant descriptions) & `.trimto/cases.jsonl` |
-| `trimto bench [path]` | Run isolated Replay A/B benchmark (`IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE`) |
+| `trimto init [path]` | Scaffold `trimto-replay.yaml` (Gate 1) + `trimto.yaml` & `.trimto/cases.jsonl` (Gate 2) |
+| `trimto replay [path]` | Gate 1 (`$0` LLM cost): Multi-day chronological prefix-cache & TTL cost replay (`COST_VERIFIED` / `COST_REGRESSION` / `ZERO_IMPACT` / `MODEL_MISMATCH`) |
+| `trimto bench [path]` | Gate 2: Isolated Quality A/B benchmark (`IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE`) |
 | `trimto setup-host --all` | Install host skill for Claude Code, Codex CLI & `agy` and print MCP registration commands |
 | `trimto demo -o demo.pdf` | Offline TS + Python fixture with synthetic traces & finding-bound replay verdict |
 | `--traces <file>` | Pass an exported trace file directly (JSONL, CSV, OTel `gen_ai.*`, Langfuse, PostHog, Helicone) |
+| `--replay <path>` | Merge `trimto replay` `result.json` (or `.trimto/replays`) into one unified final report |
 | `--bench <path>` | Merge `trimto bench` `result.json` (or `.trimto/runs`) into one unified final report |
 | `--static` | Skip the interactive log-authorization prompt and run code-only static analysis |
 | `--share` | Redact repo name, file paths, feature/run/case IDs for public sharing |
