@@ -590,3 +590,134 @@ export interface ReplayResult {
   readonly candidates: ReplayVariantSummary[];
   readonly verdicts: ReplayVariantVerdict[];
 }
+
+// ── Pre-Merge Code Diff Guard Types (`trimto check`) ──
+
+export type CodeCheckVerdict = "PASS" | "WARN" | "REGRESSION";
+
+export interface CodeCheckFindingDelta {
+  readonly status: "resolved" | "new" | "unchanged";
+  readonly rootKey: string;
+  readonly severity: Finding["severity"];
+  readonly featureKey: string;
+  readonly title: string;
+  readonly file?: string;
+  readonly line?: number;
+  readonly summary: string;
+}
+
+export interface CodeCheckModelShift {
+  readonly file: string;
+  readonly line: number;
+  readonly featureKey: string;
+  readonly beforeModel: string;
+  readonly afterModel: string;
+  readonly direction: "pricier" | "cheaper" | "changed";
+  readonly costMultiplier: number | null;
+}
+
+export interface CodeCheckResult {
+  readonly schemaVersion: "trimto.check.v1";
+  readonly generatedAt: string;
+  readonly projectPath: string;
+  readonly baseRef: string;
+  readonly changedCodeFiles: string[];
+  readonly verdict: CodeCheckVerdict;
+  readonly resolved: CodeCheckFindingDelta[];
+  readonly regressions: CodeCheckFindingDelta[];
+  readonly unchanged: CodeCheckFindingDelta[];
+  readonly modelShifts: CodeCheckModelShift[];
+  readonly reasons: string[];
+  readonly elapsedMs: number;
+}
+
+// ── Post-Deploy Production Verification Types (`trimto compare`) ──
+
+export type CompareVerdictKind =
+  | "SAVINGS_REALIZED"
+  | "BELOW_EXPECTATION"
+  | "NO_CHANGE"
+  | "PROD_REGRESSION"
+  | "INSUFFICIENT_DATA";
+
+export type CompareFlag =
+  | "INSUFFICIENT_CALLS"
+  | "INSUFFICIENT_DURATION"
+  | "MIX_SHIFT_WARNING"
+  | "STEP_INFLATION"
+  | "ERROR_RATE_SPIKE"
+  | "LATENCY_REGRESSION"
+  | "CACHE_HIT_DROP";
+
+export interface CompareWindowMetrics {
+  readonly label: string;
+  readonly spanDays: number;
+  readonly spanHours: number;
+  readonly calls: number;
+  readonly runs: number;
+  readonly sessions: number;
+  readonly totalCostMicroUsd: number;
+  readonly dailyCostMicroUsd: number;
+  readonly costPer1kCallsMicroUsd: number;
+  readonly costPerRunMicroUsd: number;
+  readonly costPerSessionMicroUsd: number | null;
+  readonly cacheHitRate: number;
+  readonly cacheWritePer1kCallsMicroUsd: number;
+  readonly cliffRate: number;
+  readonly avgInputTokens: number;
+  readonly avgOutputTokens: number;
+  readonly avgStepsPerRun: number;
+  readonly errorRate: number;
+  readonly p50LatencyMs: number | null;
+  readonly p95LatencyMs: number | null;
+  readonly bucketsPer1kCallsMicroUsd: {
+    readonly uncachedInput: number;
+    readonly cacheRead: number;
+    readonly cacheWrite: number;
+    readonly output: number;
+    readonly cliffSurcharge: number;
+  };
+}
+
+export interface CompareFeatureDelta {
+  readonly feature: string;
+  readonly beforeCalls: number;
+  readonly afterCalls: number;
+  readonly beforeShare: number;
+  readonly afterShare: number;
+  readonly beforeDailyMicroUsd: number;
+  readonly afterDailyMicroUsd: number;
+  readonly beforePer1kMicroUsd: number;
+  readonly afterPer1kMicroUsd: number;
+  readonly unitCostDeltaPct: number;
+  readonly cacheHitDeltaPp: number;
+  readonly cacheWritePer1kDeltaPct: number | null;
+  readonly avgStepsDeltaPct: number | null;
+  readonly errorRateDeltaPp: number;
+}
+
+export interface CompareResult {
+  readonly schemaVersion: "trimto.compare.v1";
+  readonly generatedAt: string;
+  readonly beforeSource: string;
+  readonly afterSource: string;
+  readonly splitAtIso?: string;
+  readonly featureFilter?: string;
+  readonly expectedDeltaPct?: number;
+  readonly expectedSourceLabel?: string;
+  readonly verdict: CompareVerdictKind;
+  readonly flags: CompareFlag[];
+  readonly before: CompareWindowMetrics;
+  readonly after: CompareWindowMetrics;
+  /** Raw $/1k calls delta % (after vs before). */
+  readonly rawUnitCostDeltaPct: number;
+  /** Laspeyres mix-adjusted $/1k calls delta % holding before-window feature weights constant. */
+  readonly mixAdjustedUnitCostDeltaPct: number | null;
+  /** Effective headline unit-cost delta % used for verdict (mix-adjusted when mix shift >= 20%, else raw). */
+  readonly effectiveUnitCostDeltaPct: number;
+  readonly featureMixShiftPct: number;
+  readonly modelMixShiftPct: number;
+  readonly annualizedDeltaMicroUsd: number; // projected 30d delta at post-deploy traffic volume
+  readonly byFeature: CompareFeatureDelta[];
+  readonly reasons: string[];
+}

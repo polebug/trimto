@@ -4,12 +4,15 @@ import * as readline from "node:readline";
 import { runAudit } from "../app/audit.js";
 import { loadBenchConfig } from "../bench/config.js";
 import { runBench } from "../bench/orchestrator.js";
+import { runCodeCheck } from "../check/index.js";
+import { runCompare } from "../compare/index.js";
 import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
 import { buildLedger } from "../core/ledger.js";
 import { loadPriceCatalog } from "../core/pricing.js";
 import { loadReplayConfig, runReplay } from "../replay/index.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
+import { renderCompareHtml, renderCompareMarkdown } from "../report/render-compare.js";
 import { scanRepository } from "../scanner/index.js";
 import { loadTraces } from "../traces/index.js";
 
@@ -114,6 +117,42 @@ const TOOLS = [
         outDir: { type: "string", description: "Optional output directory for bench artifacts." },
       },
       required: ["path"],
+    },
+  },
+  {
+    name: "check_code_diff",
+    description:
+      "Fast pre-merge AST regression guard (~2s, $0): compare modified TS/JS/Python files against a git base ref (default HEAD, or origin/main) to verify that target LLM cost issues were resolved and no new cache killers, pricier model upgrades, unbounded loops, or telemetry blind spots were introduced.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the target git repository." },
+        baseRef: { type: "string", description: "Git base ref to diff against (default: HEAD; use origin/main for PR diffs)." },
+        includeTests: { type: "boolean", description: "Include test/spec files in check (default: false)." },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "compare_traces",
+    description:
+      "Post-deploy Before vs After production bill verification ($0 LLM cost): normalize for traffic volume & feature mix-shift (Laspeyres $/1k calls), monitor cache hit rate, steps/run, error rate, and p95 latency, compare against pre-deploy replay/bench expectations, and return SAVINGS_REALIZED, BELOW_EXPECTATION, NO_CHANGE, PROD_REGRESSION, or INSUFFICIENT_DATA.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        beforePath: { type: "string", description: "Path to pre-deploy runtime trace file." },
+        afterPath: { type: "string", description: "Path to post-deploy runtime trace file." },
+        tracesPath: { type: "string", description: "Alternative: path to one continuous trace file split at splitAt." },
+        splitAt: { type: "string", description: "ISO-8601 deploy timestamp (or epoch ms) used with tracesPath." },
+        featureFilter: { type: "string", description: "Optional functionId / feature filter." },
+        expectPath: { type: "string", description: "Optional pre-deploy replay or bench result.json path for expected vs actual comparison." },
+        expectedDeltaPct: { type: "number", description: "Optional explicit expected unit-cost delta % (negative = savings)." },
+        minCalls: { type: "number", description: "Minimum calls per window for confidence gate (default: 200)." },
+        minHours: { type: "number", description: "Minimum hours per window for confidence gate (default: 6)." },
+        lang: { type: "string", enum: ["en", "zh"], description: "Output report language (default: en)." },
+        outPath: { type: "string", description: "Optional output path (.pdf, .md, .html, or .json)." },
+        share: { type: "boolean", description: "Redact private feature names and source paths." },
+      },
     },
   },
 ];
@@ -352,6 +391,51 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
       pdfPath: artifacts.pdfPath,
       mdPath: artifacts.mdPath,
     };
+  }
+
+  if (toolName === "check_code_diff") {
+    return runCodeCheck({
+      projectPath: repoPath,
+      baseRef: typeof args.baseRef === "string" && args.baseRef ? args.baseRef : "HEAD",
+      includeTests: Boolean(args.includeTests),
+    });
+  }
+
+  if (toolName === "compare_traces") {
+    const lang = args.lang === "zh" ? "zh" : "en";
+    const share = Boolean(args.share);
+    const res = runCompare({
+      beforePath: typeof args.beforePath === "string" ? args.beforePath : undefined,
+      afterPath: typeof args.afterPath === "string" ? args.afterPath : undefined,
+      tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
+      splitAt: typeof args.splitAt === "string" || typeof args.splitAt === "number" ? args.splitAt : undefined,
+      featureFilter: typeof args.featureFilter === "string" ? args.featureFilter : undefined,
+      expectPath: typeof args.expectPath === "string" ? args.expectPath : undefined,
+      expectedDeltaPct: typeof args.expectedDeltaPct === "number" ? args.expectedDeltaPct : undefined,
+      minCalls: typeof args.minCalls === "number" ? args.minCalls : undefined,
+      minHours: typeof args.minHours === "number" ? args.minHours : undefined,
+      share,
+    });
+    let exportedPath: string | undefined;
+    if (typeof args.outPath === "string" && args.outPath.trim()) {
+      const out = resolve(args.outPath.trim());
+      if (out.endsWith(".pdf")) {
+        exportedPath = exportHtmlToPdf(renderCompareHtml(res, { lang, share }), out).outPath;
+      } else if (out.endsWith(".md")) {
+        const { writeFileSync, mkdirSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, renderCompareMarkdown(res, lang), "utf8");
+        exportedPath = out;
+      } else if (out.endsWith(".html")) {
+        const { writeFileSync, mkdirSync } = await import("node:fs");
+        const { dirname } = await import("node:path");
+        mkdirSync(dirname(out), { recursive: true });
+        writeFileSync(out, renderCompareHtml(res, { lang, share }), "utf8");
+        exportedPath = out;
+      }
+    }
+    return { ...res, exportedPath };
   }
 
   throw new Error(`Unknown tool: ${toolName}`);

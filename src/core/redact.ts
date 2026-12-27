@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import type { AuditReport, BenchResult, BucketBreakdown, ReplayResult } from "./types.js";
+import type { AuditReport, BenchResult, BucketBreakdown, CompareResult, ReplayResult } from "./types.js";
 
 class RedactionMap {
   private readonly files = new Map<string, string>();
@@ -297,4 +297,22 @@ function redactReplayWithMap(result: ReplayResult, map: RedactionMap): ReplayRes
 
 export function redactReplayResult(result: ReplayResult): ReplayResult {
   return redactReplayWithMap(result, new RedactionMap(result.projectPath));
+}
+
+export function redactCompareResult(result: CompareResult): CompareResult {
+  const map = new RedactionMap("<project>");
+  for (const row of result.byFeature) map.feature(row.feature);
+  if (result.featureFilter) map.feature(result.featureFilter);
+  return {
+    ...result,
+    beforeSource: "<before-traces>",
+    afterSource: "<after-traces>",
+    featureFilter: result.featureFilter ? map.feature(result.featureFilter) : undefined,
+    expectedSourceLabel: result.expectedSourceLabel ? map.scrubText(result.expectedSourceLabel) : undefined,
+    byFeature: result.byFeature.map((row) => ({
+      ...row,
+      feature: map.feature(row.feature),
+    })),
+    reasons: result.reasons.map((r) => map.scrubText(r)),
+  };
 }

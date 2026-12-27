@@ -4,13 +4,14 @@
 
 [中文文档](./README.zh-CN.md)
 
-TrimTo closes the full LLM cost-optimization loop locally — no production proxy gateway, no SaaS lock-in, zero LLM cost for scanning:
+TrimTo closes the full LLM cost-optimization lifecycle locally — no production proxy gateway, no SaaS lock-in, zero LLM cost for scanning, code checks, multi-day replay, and post-deploy verification:
 
-1. **Where does LLM spend go?** — Cross-joins your repo's LLM callsites (`file:line`) with runtime usage logs by business feature / `functionId`, model, and token bucket.
-2. **Where is money wasted & how to fix it?** — 7 deterministic detector families (`D1`–`D7`) locate prompt-cache killers, missing Anthropic `cacheControl`, 1h TTL overpays, cold-history cache write thrash, runaway loops, oversized tool outputs, eager tool schemas, flagship over-provisioning, nested retries, long-context cliffs, and telemetry blind spots.
-3. **Did the fix actually save money over real traffic without breaking quality?** — **Dual-Gate Verification** merges back into **one unified 4-section Vector A4 PDF** (`VERIFIED · SHIP` / `VERIFIED · BLOCKED` / `UNVERIFIED` / `NO REPLAY`):
-   - **Gate 1 — Multi-Day Chronological Cost Replay (`trimto replay`, `$0` LLM cost)**: Replays several days of real production traces in strict `(session_id, timestamp)` order through a stateful Prefix-Cache + TTL simulator. Calibrates its Baseline against your real billed dollars first, then catches **warm-prefix eviction regressions** (a change that looks cheaper per call yet costs *more* over 4 days) and **$0/day speculative rules**.
-   - **Gate 2 — Isolated Quality Replay (`trimto bench`)**: Runs real A/B prompt/model comparisons with deterministic assertions and a **critical-case hard veto** so savings never ship at the expense of broken outputs.
+1. **Diagnose (`trimto audit`)** — Cross-joins your repo's LLM callsites (`file:line`) with runtime usage logs across 7 deterministic detector families (`D1`–`D7`) to pinpoint where money goes and what to fix.
+2. **Pre-Merge Verify (`trimto check` + Dual-Gate `trimto replay` & `trimto bench`)** — Verify the **actual modified code** before merging:
+   - **Fast Diff Guard (`trimto check`, ~2s, `$0`, CI-ready)**: Diffs modified TS/JS/Python files against `HEAD` / `origin/main` to confirm target issues are resolved and block newly introduced cache killers, pricier model upgrades, unbounded loops, or telemetry blind spots.
+   - **Gate 1 — Multi-Day Chronological Cost Replay (`trimto replay`, `$0`)**: Replays days of real production traces in strict `(session_id, timestamp)` order through a stateful two-tier Prefix-Cache + TTL simulator. Supports `prefixHash` byte-level warm-cache stability checks on real modified code, self-calibrates Baseline (`±15%`), and catches warm-prefix evictions and `$0/day` dead rules.
+   - **Gate 2 — Isolated Quality Replay (`trimto bench`)**: Runs real A/B comparisons with deterministic assertions, critical-case hard veto, and production-spend anti-exaggeration calibration, merging both gates into **one unified 4-section Vector A4 PDF**.
+3. **Post-Deploy Proof (`trimto compare`, `$0`)** — Compare Before vs After production traces (two files or one file + `--split-at <deploy-ISO>`) normalized for traffic volume & feature mix-shift (Laspeyres `$/1k calls`), cache hit rate, steps/run, error rate, and p95 latency → `SAVINGS_REALIZED` / `BELOW_EXPECTATION` / `PROD_REGRESSION` PDF + PR/Slack Markdown card.
 
 ---
 
@@ -37,10 +38,15 @@ TrimTo never reads `.env` secrets or queries your database/observability platfor
                      └─ No logs ──────────────────────────────────► Code-Only Static Audit
        │
        ▼
-5. Dual-Gate Verification:
-   ├── Gate 1: Multi-Day Chronological Cost Replay (`trimto replay`, $0 LLM cost)
+5. Implement & Verify Modified Code Before Merge:
+   ├── Fast Diff Guard (`trimto check --base origin/main`, ~2s, $0, CI-ready)
+   ├── Gate 1: Multi-Day Chronological Cost Replay (`trimto replay`, $0, supports `prefixHash`)
    └── Gate 2: Isolated Quality Replay (`trimto bench`)
        └──► ONE Unified Final A4 PDF Report (`--replay` + `--bench`)
+       │
+       ▼
+6. Post-Deploy Bill Proof (`trimto compare --traces 14d.csv --split-at <deploy-ISO>`, $0)
+   └──► Traffic-Normalized Before vs After PDF & PR/Slack Card (`SAVINGS_REALIZED` / `PROD_REGRESSION`)
 ```
 
 ---
@@ -119,6 +125,12 @@ npx -y github:polebug/trimto bench . --traces traces.csv
 # Merge Gate 1 + Gate 2 into ONE unified final A4 PDF report
 npx -y github:polebug/trimto audit . --traces traces.csv \
   --replay .trimto/replays --bench .trimto/runs -o final-report.pdf
+
+# After editing code (or in GitHub Actions CI): ~2s git-diff regression guard
+npx -y github:polebug/trimto check . --base origin/main --fail-on high
+
+# 24h-7d after shipping: prove normalized unit cost actually dropped in production ($0)
+npx -y github:polebug/trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z -o post-deploy.pdf
 ```
 
 > **Preview without a repo (10s offline demo, zero API keys):**
@@ -133,10 +145,12 @@ npx -y github:polebug/trimto audit . --traces traces.csv \
 | Command / Flag | Description |
 |---|---|
 | `trimto audit [path]` | Interactive permission-first audit (Code × Logs or static fallback) → A4 PDF |
+| `trimto check [path]` | Fast git-diff AST cost regression guard (`--base origin/main --fail-on high`, ~2s, `$0`) |
 | `trimto scan [path]` | Fast read-only AST inventory of LLM callsites, log sources & query entrypoints |
 | `trimto init [path]` | Scaffold `trimto-replay.yaml` (Gate 1) + `trimto.yaml` & `.trimto/cases.jsonl` (Gate 2) |
 | `trimto replay [path]` | Gate 1 (`$0` LLM cost): Multi-day chronological prefix-cache & TTL cost replay (`COST_VERIFIED` / `COST_REGRESSION` / `ZERO_IMPACT` / `MODEL_MISMATCH`) |
 | `trimto bench [path]` | Gate 2: Isolated Quality A/B benchmark (`IMPROVED` / `NEUTRAL_OR_TRADEOFF` / `REGRESSED` / `INCOMPLETE`) |
+| `trimto compare` | Post-deploy Before vs After bill verification (`--before/--after` or `--traces --split-at <ISO>`, `$0`) |
 | `trimto setup-host --all` | Install host skill for Claude Code, Codex CLI & `agy` and print MCP registration commands |
 | `trimto demo -o demo.pdf` | Offline TS + Python fixture with synthetic traces & finding-bound replay verdict |
 | `--traces <file>` | Pass an exported trace file directly (JSONL, CSV, OTel `gen_ai.*`, Langfuse, PostHog, Helicone) |

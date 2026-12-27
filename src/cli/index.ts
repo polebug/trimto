@@ -3,6 +3,14 @@ import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { runAudit } from "../app/audit.js";
+import {
+  type CodeCheckFailLevel,
+  renderCodeCheckMarkdown,
+  renderCodeCheckTerminal,
+  runCodeCheck,
+  shouldFailCodeCheck,
+} from "../check/index.js";
+import { runCompare } from "../compare/index.js";
 import { buildProductionCalibrationFromLedger } from "../core/calibration.js";
 import { buildLedger } from "../core/ledger.js";
 import { loadPriceCatalog } from "../core/pricing.js";
@@ -17,6 +25,11 @@ import type { ReportLang } from "../report/explain.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
 import { renderBenchHtml, renderBenchMarkdown } from "../report/render-bench.js";
+import {
+  renderCompareHtml,
+  renderCompareMarkdown,
+  renderCompareTerminal,
+} from "../report/render-compare.js";
 import { renderReplayHtml, renderReplayMarkdown } from "../report/render-replay.js";
 import {
   renderAuditTerminal,
@@ -65,9 +78,11 @@ function parseArgs(argv: string[]): {
   const knownCommands = new Set([
     "scan",
     "audit",
+    "check",
     "init",
     "replay",
     "bench",
+    "compare",
     "mcp",
     "setup-host",
     "demo",
@@ -113,9 +128,11 @@ function printHelp(): void {
 Usage:
   trimto scan [path]                     Scan TS/JS & Python codebase for LLM callsites & log sources
   trimto audit [path] [--traces <file>]  Audit Code × Runtime Traces & export Vector A4 PDF (default: en)
+  trimto check [path] [--base <ref>]     Fast git-diff AST cost regression guard (~2s, $0; CI-ready)
   trimto init [path]                     Scaffold trimto.yaml (quality bench) & trimto-replay.yaml (multi-day replay)
   trimto replay [path] --traces <file>   Multi-day chronological cost & prefix-cache TTL replay ($0 LLM cost)
   trimto bench [path] [--config <file>]  Run isolated quality Replay A/B verification with critical-case hard veto
+  trimto compare --before/--after        Post-deploy Before vs After production bill verification ($0 LLM cost)
   trimto mcp                             Start read-only MCP stdio server for Claude Code / Codex / agy
   trimto setup-host [--all|--claude|--codex|--agy]  Install host Skill & print MCP snippet
   trimto demo [--out <path>]             Run offline multi-language fixture showcase
@@ -124,6 +141,12 @@ Common flags:
   --traces <file>       Runtime LLM trace export (JSONL, CSV, OTel gen_ai.*, Langfuse, PostHog, Helicone)
   --replay <path>       Merge completed trimto replay result.json (or runs dir) into unified final report
   --bench <path>        Merge completed trimto bench result.json (or runs dir) into unified final report
+  --base <ref>          Base git ref for trimto check (default: HEAD; use origin/main in CI)
+  --fail-on <lvl>       CI exit-code gate for trimto check: high | medium | any | none (default: none)
+  --before / --after    Before & After trace files for trimto compare (or --traces + --split-at <ISO>)
+  --split-at <ISO>      Deploy timestamp to split one continuous trace file in trimto compare
+  --expect <file>       Pre-deploy replay/bench result.json to compare expected vs realized savings
+  --feature <fn>        Filter trimto compare to a single functionId / feature
   --static              Skip interactive log-access prompt and run static-only code analysis
   --window <days>       Lookback window in days (default: inferred from traces or 14)
   --lang <en|zh>        Report language (default: en)
@@ -404,6 +427,102 @@ async function main(): Promise<void> {
       mkdirSync(dirname(abs), { recursive: true });
       writeFileSync(abs, JSON.stringify(scan, null, 2), "utf8");
       process.stderr.write(`✔ Wrote scan JSON → ${abs}\n`);
+    }
+    return;
+  }
+
+  if (command === "check") {
+    const baseRef = typeof flags.base === "string" && flags.base ? flags.base : "HEAD";
+    const failRaw = typeof flags["fail-on"] === "string" ? flags["fail-on"].toLowerCase() : "none";
+    const failOn: CodeCheckFailLevel =
+      failRaw === "high" || failRaw === "medium" || failRaw === "any" ? failRaw : "none";
+    const res = runCodeCheck({
+      projectPath: targetPath,
+      baseRef,
+      includeTests: Boolean(flags["include-tests"]),
+    });
+    const fmt = typeof flags.format === "string" ? flags.format.toLowerCase() : undefined;
+    if (flags.json || fmt === "json") {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else if (fmt === "markdown" || fmt === "md") {
+      process.stdout.write(renderCodeCheckMarkdown(res, lang));
+    } else {
+      process.stdout.write(renderCodeCheckTerminal(res, lang));
+    }
+    if (outFlag) {
+      const abs = resolve(outFlag);
+      mkdirSync(dirname(abs), { recursive: true });
+      const body = abs.endsWith(".json")
+        ? JSON.stringify(res, null, 2)
+        : renderCodeCheckMarkdown(res, lang);
+      writeFileSync(abs, body, "utf8");
+      process.stderr.write(`✔ Wrote code check report → ${abs}\n`);
+    }
+    if (shouldFailCodeCheck(res, failOn)) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (command === "compare") {
+    const beforePath = typeof flags.before === "string" ? flags.before : undefined;
+    const afterPath = typeof flags.after === "string" ? flags.after : undefined;
+    const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
+    const splitAt = typeof flags["split-at"] === "string" ? flags["split-at"] : undefined;
+    const excludeWarmupMins =
+      typeof flags["exclude-warmup-mins"] === "string" ? Number(flags["exclude-warmup-mins"]) : undefined;
+    const featureFilter = typeof flags.feature === "string" ? flags.feature : undefined;
+    const expectPath = typeof flags.expect === "string" ? flags.expect : undefined;
+    const expectedDeltaPct =
+      typeof flags["expect-pct"] === "string" && Number.isFinite(Number(flags["expect-pct"]))
+        ? Number(flags["expect-pct"])
+        : undefined;
+    const minCalls =
+      typeof flags["min-calls"] === "string" && Number.isFinite(Number(flags["min-calls"]))
+        ? Number(flags["min-calls"])
+        : undefined;
+    const minHours =
+      typeof flags["min-hours"] === "string" && Number.isFinite(Number(flags["min-hours"]))
+        ? Number(flags["min-hours"])
+        : undefined;
+
+    const res = runCompare({
+      beforePath,
+      afterPath,
+      tracesPath,
+      splitAt,
+      excludeWarmupMins: excludeWarmupMins && Number.isFinite(excludeWarmupMins) ? excludeWarmupMins : undefined,
+      featureFilter,
+      expectPath,
+      expectedDeltaPct,
+      minCalls,
+      minHours,
+      share,
+    });
+
+    const fmt = typeof flags.format === "string" ? flags.format.toLowerCase() : undefined;
+    if (flags.json || fmt === "json") {
+      process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+    } else if (fmt === "markdown" || fmt === "md") {
+      process.stdout.write(renderCompareMarkdown(res, lang));
+    } else {
+      process.stdout.write(renderCompareTerminal(res, lang));
+    }
+
+    if (outFlag) {
+      const written = writeReportOutput(
+        outFlag,
+        {
+          html: renderCompareHtml(res, { lang, share }),
+          md: renderCompareMarkdown(res, lang),
+          json: JSON.stringify(res, null, 2),
+        },
+        fmt,
+      );
+      process.stdout.write(
+        `\n✔ Wrote compare ${written.format.toUpperCase()} report → ${written.finalPath} (${formatFileSize(written.finalPath)})\n`,
+      );
+      if (written.note) process.stderr.write(`ℹ ${written.note}\n`);
     }
     return;
   }

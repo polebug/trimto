@@ -214,6 +214,8 @@ describe("Bench Verdict, Assertions, MCP Server, Host Setup & Demo", () => {
     assert.ok(names.includes("inspect_callsite"));
     assert.ok(names.includes("run_replay"));
     assert.ok(names.includes("run_bench"));
+    assert.ok(names.includes("check_code_diff"));
+    assert.ok(names.includes("compare_traces"));
 
     const dir = mkdtempSync(join(tmpdir(), "trimto-host-"));
     try {

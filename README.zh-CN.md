@@ -4,11 +4,14 @@
 
 [English](./README.md)
 
-TrimTo 不入侵生产网关、不绑定托管 SaaS，用零 LLM 成本的确定性引擎在本地打通三段闭环：
+TrimTo 不入侵生产网关、不绑定托管 SaaS，用零幻觉确定性引擎在本地打通完整三阶段闭环：
 
-1. **钱花在哪**：将代码里的 LLM 调用点（精确到 `file:line`）与运行日志交叉关联，按业务模块 / `functionId`、模型、Token 构成拆账。
-2. **哪里多花了钱 & 怎么改**：`D1`–`D7` 七大确定性检测器定位 Prompt 缓存失效、缺少 `cacheControl`、1h TTL 误用、冷历史反复缓存写入、多步 Agent 失控循环、工具超大输出放大、全量工具 Schema 膨胀、旗舰模型错配、嵌套重试风暴、长上下文阶梯涨价与遥测盲区。
-3. **改完省多少 & 质量掉没掉**：**双门禁验证闭环** —— **门禁 1（`trimto replay`，\$0 LLM 费用）**在 3–7 天真实时序会话上运行有状态前缀缓存 + TTL 状态机，抓出单样本 bench 看不见的热窗前缀失效反贵和 `\$0/天` 伪优化；**门禁 2（`trimto bench`）**在真实模型上跑核心用例硬否决守住质量底线，最终合流至**同一份四段式矢量 A4 PDF 终版报告**（`已实测 · 可行` / `已实测 · 拦截` / `待实测` / `无需回放`）。
+1. **诊断发现（`trimto audit`）**：将代码里的 LLM 调用点（精确到 `file:line`）与运行日志交叉关联，通过 `D1`–`D7` 七大检测器定位缓存失效、缓存写放大、工具大包、失控循环、旗舰模型错配、长上下文断崖与遥测盲区。
+2. **改代码 & 上线前门禁（`trimto check` + 双门禁 `trimto replay` / `trimto bench`）**：直接验证**刚刚改出来的真实代码**：
+   - **快门禁（`trimto check`，~2 秒，\$0，支持接入 CI）**：对比 `HEAD` / `origin/main` 与工作区 AST 差异，确认目标问题已消除，拦截新引入的缓存杀手、模型升档涨价、无界循环或丢遥测；
+   - **门禁 1（`trimto replay`，\$0）**：在 3–7 天真实时序会话上运行两层前缀缓存 + TTL 状态机，支持真实代码输出的 `prefixHash` 字节级热窗校验与 ±15% 基线自校准，抓出热窗前缀失效反贵和 `\$0/天` 伪优化；
+   - **门禁 2（`trimto bench`）**：在真实模型上跑核心用例硬否决 + 生产防夸大校准，最终合流至**同一份四段式矢量 A4 PDF 终版报告**。
+3. **上线后账单兑现（`trimto compare`，\$0）**：对比发版前后日志（双文件或单文件 + `--split-at <发版时间>`），自动剥离流量涨跌与模块结构漂移（Laspeyres `$/1k calls`），监控缓存命中率、均步数、错误率与 P95 延迟，直接给出 `SAVINGS_REALIZED` / `BELOW_EXPECTATION` / `PROD_REGRESSION` 判定与 1 页验收 PDF / PR 卡片。
 
 ---
 
@@ -32,9 +35,14 @@ TrimTo 绝不静默读取 `.env` 密钥，也绝不未经同意连接数据库�
                    └─ 不提供任何日志 ───────────────────► 【仅静态代码分析】
        │
        ▼
-5. 上线前双门禁验证 ──► 输出同一份终版 A4 PDF 报告
-       ├── 门禁 1：多日时序账单回放（`trimto replay`，\$0 LLM 费用 · 5m/1h 缓存 TTL 状态机 + 基线拟合校验）
-       └── 门禁 2：语义质量回放（`trimto bench`，真实 LLM + 核心用例硬否决）
+5. 改代码 & 上线前验证（直接验证真实改动）──► 输出同一份终版 A4 PDF
+       ├── 快门禁：Git Diff 静态成本回归守卫（`trimto check --base origin/main`，~2s，\$0，可进 CI）
+       ├── 门禁 1：多日时序账单回放（`trimto replay`，\$0 · 支持 `prefixHash` 字节级热窗校验 + 基线拟合）
+       └── 门禁 2：语义质量回放（`trimto bench`，真实 LLM + 核心用例硬否决 + 生产防夸大校准）
+       │
+       ▼
+6. 上线后生产账单兑现（`trimto compare --traces 14d.csv --split-at <发版时间>`，\$0）
+       └──► 剔除流量波动与结构漂移 → 1 页验收 PDF / PR 评论（`省钱已兑现` / `生产反贵 · 建议回滚`）
 ```
 
 ---
@@ -108,6 +116,10 @@ npx -y github:polebug/trimto replay . --traces traces.csv
 npx -y github:polebug/trimto bench . --traces traces.csv
 # 将两道门禁结果合并回同一份终版 PDF 报告
 npx -y github:polebug/trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs --lang zh -o final-report.zh.pdf
+# 改完代码或接入 CI：~2 秒检查改动是否消除原问题且无新增成本回归
+npx -y github:polebug/trimto check . --base origin/main --fail-on high --lang zh
+# 上线 24h-7d 后：验证生产真实单位成本是否兑现降幅（$0 LLM 费用）
+npx -y github:polebug/trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z --lang zh -o post-deploy.zh.pdf
 ```
 
 > **不想连自己的仓库，想 10 秒先看报告效果？（离线 Demo，零 API Key）**
@@ -122,10 +134,12 @@ npx -y github:polebug/trimto audit . --traces traces.csv --replay .trimto/replay
 | 命令 / 参数 | 说明 |
 |---|---|
 | `trimto audit [path]` | 权限优先交互式诊断（日志 + 代码联合分析，或降级静态分析）并输出 A4 PDF |
+| `trimto check [path]` | 秒级 Git Diff AST 成本回归守卫（`--base origin/main --fail-on high`，支持接入 CI，\$0） |
 | `trimto scan [path]` | 只读 AST 盘点 LLM 调用点、日志源与查询入口 |
 | `trimto init [path]` | 生成 `trimto-replay.yaml`（多日账单回放）、`trimto.yaml` 与 `.trimto/cases.jsonl` 模板 |
-| `trimto replay [path] --traces <file>` | 门禁 1（\$0 LLM 费用）：多日有状态前缀缓存 + TTL 时序账单回放与基线拟合校验 |
+| `trimto replay [path] --traces <file>` | 门禁 1（\$0 LLM 费用）：多日有状态前缀缓存 + TTL 时序账单回放（支持 `prefixHash`）与基线拟合校验 |
 | `trimto bench [path]` | 门禁 2：隔离语义质量回放 A/B 验收 + 核心用例硬否决 |
+| `trimto compare` | 上线后发版前后生产账单实效对比（`--before/--after` 或 `--traces --split-at <ISO>`，\$0） |
 | `trimto setup-host --all` | 安装 Claude Code / Codex CLI / `agy` Skill 并打印 MCP 注册命令 |
 | `trimto demo -o demo.pdf` | 离线多语言示例项目 + 合成日志 + 根因绑定回放验收 |
 | `--traces <file>` | 直接指定已导出的日志文件（JSONL / CSV / OTel `gen_ai.*` / Langfuse / PostHog / Helicone） |

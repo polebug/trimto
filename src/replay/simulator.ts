@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { type ModelPriceRule, type PriceCatalog, resolveModelPrice, tokensToMicroUsd } from "../core/pricing.js";
 import {
@@ -392,10 +393,21 @@ function runCommandPolicy(
     const idx = typeof obj.idx === "number" ? obj.idx : decisions.size;
     const item = timeline[idx];
     if (!item) continue;
+    // Allow real modified code hooks to return either an explicit prefixKey, a precomputed prefixHash,
+    // or raw prefixText (hashed byte-for-byte with SHA-256) so any 1-char mutation inside a warm TTL
+    // window triggers an authentic warm-prefix cache eviction.
+    const prefixKey =
+      typeof obj.prefixHash === "string" && obj.prefixHash.trim()
+        ? `hash:${obj.prefixHash.trim()}`
+        : typeof obj.prefixText === "string"
+          ? `sha256:${createHash("sha256").update(obj.prefixText).digest("hex").slice(0, 16)}`
+          : typeof obj.prefixKey === "string"
+            ? obj.prefixKey
+            : "default";
     decisions.set(idx, {
       skip: Boolean(obj.skip),
       modelId: typeof obj.modelId === "string" ? obj.modelId : item.event.modelId,
-      prefixKey: typeof obj.prefixKey === "string" ? obj.prefixKey : "default",
+      prefixKey,
       prefixTokens:
         typeof obj.prefixTokens === "number"
           ? Math.max(0, Math.round(obj.prefixTokens))
