@@ -130,6 +130,25 @@ export function redactAuditReport(report: AuditReport): AuditReport {
     byFeature[map.feature(k)] = v;
   }
 
+  const redactFinding = (f: AuditReport["findings"][number]) => ({
+    ...f,
+    id: map.scrubText(f.id),
+    featureKey: map.feature(f.featureKey),
+    title: map.scrubText(f.title),
+    codeRefs: f.codeRefs.map((ref) => ({
+      file: map.file(ref.file),
+      line: ref.line,
+      symbol: ref.symbol ? map.scrubText(ref.symbol) : undefined,
+    })),
+    traceEvidenceRefs: f.traceEvidenceRefs.map((r) => map.scrubText(r)),
+    remediation: {
+      summary: map.scrubText(f.remediation.summary),
+      steps: f.remediation.steps.map((s) => map.scrubText(s)),
+      codeHint: f.remediation.codeHint ? map.scrubText(f.remediation.codeHint) : undefined,
+      benchHint: f.remediation.benchHint ? map.scrubText(f.remediation.benchHint) : undefined,
+    },
+  });
+
   return {
     ...report,
     projectPath: "<project>",
@@ -190,24 +209,13 @@ export function redactAuditReport(report: AuditReport): AuditReport {
       feature: map.feature(r.feature),
       functionId: r.functionId ? map.feature(r.functionId) : undefined,
     })),
-    findings: report.findings.map((f) => ({
-      ...f,
-      id: map.scrubText(f.id),
-      featureKey: map.feature(f.featureKey),
-      title: map.scrubText(f.title),
-      codeRefs: f.codeRefs.map((ref) => ({
-        file: map.file(ref.file),
-        line: ref.line,
-        symbol: ref.symbol ? map.scrubText(ref.symbol) : undefined,
-      })),
-      traceEvidenceRefs: f.traceEvidenceRefs.map((r) => map.scrubText(r)),
-      remediation: {
-        summary: map.scrubText(f.remediation.summary),
-        steps: f.remediation.steps.map((s) => map.scrubText(s)),
-        codeHint: f.remediation.codeHint ? map.scrubText(f.remediation.codeHint) : undefined,
-        benchHint: f.remediation.benchHint ? map.scrubText(f.remediation.benchHint) : undefined,
-      },
-    })),
+    ledgerHealth: report.ledgerHealth
+      ? {
+          ...report.ledgerHealth,
+          issues: report.ledgerHealth.issues.map(redactFinding),
+        }
+      : undefined,
+    findings: report.findings.map(redactFinding),
     verifications: report.verifications?.map((v) => redactBenchWithMap(v, map)),
     replays: report.replays?.map((r) => redactReplayWithMap(r, map)),
   };

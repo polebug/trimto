@@ -81,6 +81,16 @@ export interface CodeCallsite {
   readonly hasUnboundedToolPayload: boolean;
   readonly hasSlidingHistorySlice: boolean;
   readonly hasStructuredOutput: boolean;
+  readonly hasAbortSignal?: boolean;
+  readonly usesPrettyJsonInPrompt?: boolean;
+  readonly usesBackgroundMode?: boolean;
+  readonly promptCacheKeyExpr?: string;
+  readonly hasToModelOutput?: boolean;
+  readonly dynamicToolsFilter?: boolean;
+  readonly verbosity?: string;
+  readonly explicitCacheRetention?: string;
+  readonly serviceTierExpr?: string;
+  readonly isOfflineWorker?: boolean;
   readonly prompt?: PromptAnalysis;
   readonly rawSnippet: string;
 }
@@ -136,8 +146,33 @@ export interface RepoScanResult {
 
 export type LlmCallStatus = "ok" | "error" | "timeout" | "length_limit" | "content_filter";
 
+export type BillingMode = "payg" | "subscription" | "credit_grant" | "unknown";
+
+export type UsageCompleteness = "complete" | "partial" | "missing";
+
+export type UxSafetyLevel = "L0" | "L1" | "L2";
+
+export type EconomicEvidenceKind = "E" | "S" | "A" | "B" | "L";
+
+export interface CostClaim {
+  readonly eventId: string;
+  readonly bucket:
+    | "uncachedInput"
+    | "cacheRead"
+    | "cacheWriteShort"
+    | "cacheWriteLong"
+    | "output"
+    | "longContextSurcharge"
+    | "tierSurcharge"
+    | "serverTool"
+    | "total";
+  readonly amountMicroUsd: number;
+}
+
 export interface CanonicalLlmEvent {
   readonly eventId: string;
+  readonly providerRequestId?: string;
+  readonly iterationIndex?: number;
   readonly timestampMs: number;
   readonly traceId?: string;
   readonly sessionId?: string;
@@ -153,6 +188,23 @@ export interface CanonicalLlmEvent {
   readonly cacheWriteLongTokens: number;
   readonly outputTokens: number;
   readonly reasoningTokens: number;
+  readonly toolUsePromptTokens?: number;
+  readonly usageCompleteness?: UsageCompleteness;
+  readonly cacheReadAvailable?: boolean;
+  readonly cacheWriteAvailable?: boolean;
+  readonly reasoningAvailable?: boolean;
+  readonly billingMode?: BillingMode;
+  readonly deploymentId?: string;
+  readonly cacheMissReason?: string;
+  readonly eligiblePrefixTokens?: number;
+  readonly cacheScopeKey?: string;
+  readonly prefixHash?: string;
+  readonly requestFingerprint?: string;
+  readonly previousResponseId?: string;
+  readonly backgroundCompletionWindow?: "2h" | "8h";
+  readonly clientDisconnected?: boolean;
+  readonly toolErrorCount?: number;
+  readonly toolErrorNames?: string[];
   readonly durationMs?: number;
   readonly status: LlmCallStatus;
   readonly errorCode?: string;
@@ -166,7 +218,12 @@ export interface CanonicalToolEvent {
   readonly timestampMs: number;
   readonly traceId?: string;
   readonly functionId?: string;
+  readonly toolCallId?: string;
   readonly toolName: string;
+  readonly argsHash?: string;
+  readonly resultHash?: string;
+  readonly errorCode?: string;
+  readonly enteredModelTokens?: number;
   readonly durationMs?: number;
   readonly outputBytes?: number;
   readonly status: "ok" | "error";
@@ -201,6 +258,7 @@ export interface CostBucketsMicroUsd {
   readonly longContextSurcharge: number;
   readonly tierSurcharge: number;
   readonly serverTool: number;
+  readonly unallocated?: number;
 }
 
 export interface BucketBreakdown {
@@ -255,12 +313,17 @@ export interface FindingCodeRef {
 
 export interface Finding {
   readonly id: string;
+  readonly ruleId?: string; // v2 taxonomy ID, e.g. "L0-08", "L0-33", "L1-01", "L2-01"
   readonly rootKey: string; // Groups same root cause across features/callsites
+  readonly uxLevel?: UxSafetyLevel; // "L0" (zero UX impact) -> "L1" (arch tradeoff) -> "L2" (quality-sensitive)
+  readonly economicEvidence?: EconomicEvidenceKind; // "E" | "S" | "A" | "B" | "L"
+  readonly isLedgerHealth?: boolean; // Ledger integrity / billing / telemetry health item (not savings)
   readonly category: FindingCategory;
   readonly severity: "high" | "medium" | "low";
   readonly featureKey: string; // Business feature / functionId / file stem
   readonly title: string;
   readonly currentSpendMicroUsd: Value<number>;
+  readonly addressableSpendMicroUsd?: Value<number>;
   readonly estimatedSavings: {
     readonly microUsdRange: Value<[number, number]>;
     readonly tokensRange: Value<[number, number]>;
@@ -271,6 +334,9 @@ export interface Finding {
   readonly codeRefs: FindingCodeRef[];
   readonly traceEvidenceRefs: string[];
   readonly totalMatches?: number;
+  readonly qualityRisks?: string[];
+  readonly falsePositiveGuards?: string[];
+  readonly costClaims?: CostClaim[];
   readonly remediation: {
     readonly summary: string;
     readonly steps: string[];
@@ -278,6 +344,26 @@ export interface Finding {
     readonly benchHint?: string;
   };
   readonly metrics?: Record<string, number | string | boolean>;
+}
+
+export interface LedgerHealthSummary {
+  readonly duplicateTelemetryEvents: number;
+  readonly duplicateTelemetrySpendMicroUsd: number;
+  readonly unpricedModels: string[];
+  readonly pricingUnknownWithReportedCostModels: string[];
+  readonly nonCashSubscriptionCalls: number;
+  readonly missingUsageFieldCalls: number;
+  readonly uninstrumentedCallsites: number;
+  readonly totalCallsites: number;
+  readonly issues: Finding[];
+}
+
+export interface SteadyStateSummary {
+  readonly recentDays: number;
+  readonly windowDailySpendMicroUsd: Value<number>;
+  readonly recentDailySpendMicroUsd: Value<number>;
+  readonly subscriptionCallsExcluded: number;
+  readonly eligibleCacheHitRate?: Value<number>;
 }
 
 export interface AuditReport {
@@ -298,6 +384,8 @@ export interface AuditReport {
   readonly byFeature: Record<string, BucketBreakdown>;
   readonly byModel: Record<string, BucketBreakdown>;
   readonly outlierRuns: OutlierRunSummary[];
+  readonly ledgerHealth?: LedgerHealthSummary;
+  readonly steadyState?: SteadyStateSummary;
   readonly findings: Finding[];
   /** Optional completed Replay A/B verification runs merged into this unified report. */
   readonly verifications?: BenchResult[];

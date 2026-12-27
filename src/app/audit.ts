@@ -1,11 +1,18 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildLedger, emptyBreakdown } from "../core/ledger.js";
+import { type LedgerAggregation, buildLedger, emptyBreakdown } from "../core/ledger.js";
 import { recalibrateBenchResultWithLedger } from "../core/calibration.js";
 import { loadPriceCatalog } from "../core/pricing.js";
 import { redactAuditReport } from "../core/redact.js";
-import type { AuditReport, BenchResult, ReplayResult, RepoScanResult } from "../core/types.js";
-import { runDetectors } from "../detectors/index.js";
+import {
+  type AuditReport,
+  type BenchResult,
+  type LedgerHealthSummary,
+  type ReplayResult,
+  type RepoScanResult,
+  unavailable,
+} from "../core/types.js";
+import { runDetectorsDetailed } from "../detectors/index.js";
 import { scanRepository } from "../scanner/index.js";
 import { loadTraces, loadTracesFromText } from "../traces/index.js";
 
@@ -102,6 +109,31 @@ export function loadReplayResults(paths: string[]): ReplayResult[] {
   return results.sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
 }
 
+export function emptyLedgerAggregation(): LedgerAggregation {
+  return {
+    pricedEvents: [],
+    overall: emptyBreakdown(),
+    byFeature: {},
+    byModel: {},
+    outlierRuns: [],
+    ledgerHealth: {
+      duplicateTelemetryEvents: 0,
+      duplicateTelemetrySpendMicroUsd: 0,
+      unpricedModels: [],
+      pricingUnknownWithReportedCostModels: [],
+      nonCashSubscriptionCalls: 0,
+      missingUsageFieldCalls: 0,
+    },
+    steadyState: {
+      recentDays: 0,
+      windowDailySpendMicroUsd: unavailable("no_runtime_traces"),
+      recentDailySpendMicroUsd: unavailable("no_runtime_traces"),
+      subscriptionCallsExcluded: 0,
+      eligibleCacheHitRate: unavailable("no_runtime_traces"),
+    },
+  };
+}
+
 export function runAudit(opts: RunAuditOptions): AuditReport {
   const root = resolve(opts.projectPath);
   const catalog = loadPriceCatalog(opts.priceCatalogPath);
@@ -119,10 +151,23 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
           sourceLabel: "<pasted-logs>",
         });
     const ledger = buildLedger(traces.llmEvents, catalog);
-    const findings = runDetectors(scan, ledger, traces.toolEvents, catalog, traces.windowDays);
+    const { findings, ledgerHealthIssues } = runDetectorsDetailed(
+      scan,
+      ledger,
+      traces.toolEvents,
+      catalog,
+      traces.windowDays,
+    );
     const calibratedVerifications = verifications?.map((v) =>
       recalibrateBenchResultWithLedger(v, ledger, traces.toolEvents, findings, traces.windowDays),
     );
+
+    const ledgerHealth: LedgerHealthSummary = {
+      ...ledger.ledgerHealth,
+      uninstrumentedCallsites: scan.callsites.filter((c) => !c.hasTelemetry).length,
+      totalCallsites: scan.callsites.length,
+      issues: ledgerHealthIssues,
+    };
 
     report = {
       schemaVersion: "trimto.audit.v2",
@@ -142,6 +187,8 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
       byFeature: ledger.byFeature,
       byModel: ledger.byModel,
       outlierRuns: ledger.outlierRuns,
+      ledgerHealth,
+      steadyState: ledger.steadyState,
       findings,
       ...(calibratedVerifications && calibratedVerifications.length > 0
         ? { verifications: calibratedVerifications }
@@ -149,15 +196,15 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
       ...(replays && replays.length > 0 ? { replays } : {}),
     };
   } else {
-    const emptyLedger = {
-      pricedEvents: [],
-      overall: emptyBreakdown(),
-      byFeature: {},
-      byModel: {},
-      outlierRuns: [],
-    };
+    const emptyLedger = emptyLedgerAggregation();
     const windowDays = opts.windowDays ?? 14;
-    const findings = runDetectors(scan, emptyLedger, [], catalog, windowDays);
+    const { findings, ledgerHealthIssues } = runDetectorsDetailed(scan, emptyLedger, [], catalog, windowDays);
+    const ledgerHealth: LedgerHealthSummary = {
+      ...emptyLedger.ledgerHealth,
+      uninstrumentedCallsites: scan.callsites.filter((c) => !c.hasTelemetry).length,
+      totalCallsites: scan.callsites.length,
+      issues: ledgerHealthIssues,
+    };
 
     report = {
       schemaVersion: "trimto.audit.v2",
@@ -170,6 +217,8 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
       byFeature: {},
       byModel: {},
       outlierRuns: [],
+      ledgerHealth,
+      steadyState: emptyLedger.steadyState,
       findings,
       ...(verifications && verifications.length > 0 ? { verifications } : {}),
       ...(replays && replays.length > 0 ? { replays } : {}),

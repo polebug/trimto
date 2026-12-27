@@ -1,52 +1,639 @@
-import { resolveModelPrice } from "../core/pricing.js";
-import { type Finding, known, unavailable } from "../core/types.js";
-import { type DetectorContext, medianNumber } from "./correlate.js";
+import type { PricedLlmEvent } from "../core/ledger.js";
+import { type ModelPriceRule, resolveModelPrice, tokensToMicroUsd } from "../core/pricing.js";
+import { type CostClaim, type Finding, known, unavailable } from "../core/types.js";
+import { type DetectorContext, cashCostOf, isCashEvent, medianNumber } from "./correlate.js";
+
+const TTL_5M_MS = 300_000;
+const TTL_1H_MS = 3_600_000;
+
+/**
+ * Chronological cache-prefix timeline cost simulator for a single cache scope
+ * (`sessionId ?? traceId`, `modelId`, `cacheScopeKey`).
+ * Accurately models 5m TTL (1.25x write / 0.1x read), 1h TTL (2.0x write / 0.1x read),
+ * and cache-off (1.0x uncached input) across real inter-request timestamps.
+ */
+export function simulateScopedCacheTtl(
+  scopedEvents: readonly PricedLlmEvent[],
+  mode: "5m" | "1h" | "off",
+  rule: ModelPriceRule,
+): { costMicroUsd: number; warmHits: number; writes: number } {
+  const ordered = [...scopedEvents].sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+  const ttlMs = mode === "1h" ? TTL_1H_MS : mode === "5m" ? TTL_5M_MS : 0;
+  const rIn = rule.inputPerMTok;
+  const rCr = rule.cacheReadPerMTok;
+  const rCw =
+    mode === "1h"
+      ? (rule.cacheWriteLongPerMTok ?? rIn * 2.0)
+      : mode === "5m"
+        ? (rule.cacheWriteShortPerMTok ?? rIn * 1.25)
+        : rIn;
+
+  let lastTs = -Infinity;
+  let cachedPrefixTok = 0;
+  let lastPrefixHash: string | undefined;
+  let totalMicro = 0;
+  let warmHits = 0;
+  let writes = 0;
+
+  for (const pe of ordered) {
+    const ev = pe.event;
+    // Estimate prefix eligible for caching from observed cached+written prefix or totalInput
+    const observedPrefix =
+      ev.cacheReadTokens + ev.cacheWriteShortTokens + ev.cacheWriteLongTokens > 0
+        ? ev.cacheReadTokens + ev.cacheWriteShortTokens + ev.cacheWriteLongTokens
+        : ev.totalInputTokens;
+    const uncachedTail = Math.max(0, ev.totalInputTokens - observedPrefix);
+
+    if (mode === "off") {
+      totalMicro += tokensToMicroUsd(ev.totalInputTokens, rIn);
+      continue;
+    }
+
+    const gapMs = ev.timestampMs - lastTs;
+    const hashUnchanged =
+      !ev.prefixHash || !lastPrefixHash || ev.prefixHash === lastPrefixHash;
+    const isWarm = cachedPrefixTok > 0 && gapMs >= 0 && gapMs < ttlMs && hashUnchanged;
+
+    if (isWarm) {
+      const reused = Math.min(cachedPrefixTok, observedPrefix);
+      const newlyWritten = Math.max(0, observedPrefix - reused);
+      totalMicro += tokensToMicroUsd(reused, rCr);
+      if (newlyWritten > 0) {
+        totalMicro += tokensToMicroUsd(newlyWritten, rCw);
+        writes += 1;
+      }
+      totalMicro += tokensToMicroUsd(uncachedTail, rIn);
+      cachedPrefixTok = observedPrefix;
+      warmHits += 1;
+    } else {
+      totalMicro += tokensToMicroUsd(observedPrefix, rCw);
+      totalMicro += tokensToMicroUsd(uncachedTail, rIn);
+      cachedPrefixTok = observedPrefix;
+      writes += 1;
+    }
+    lastTs = ev.timestampMs;
+    if (ev.prefixHash) lastPrefixHash = ev.prefixHash;
+  }
+
+  return { costMicroUsd: totalMicro, warmHits, writes };
+}
+
+function cacheScopeIdOf(pe: PricedLlmEvent): string {
+  const ev = pe.event;
+  const session = ev.sessionId ?? ev.traceId ?? ev.eventId;
+  const scope = ev.cacheScopeKey ?? "";
+  return `${session}::${ev.modelId}::${scope}`;
+}
 
 export function detectCacheIssues(ctx: DetectorContext): Finding[] {
   const findings: Finding[] = [];
 
   for (const g of ctx.groups) {
     const cs = g.callsite;
-    const events = g.pricedEvents;
-    const hasTraces = events.length > 0;
-    const totalInput = events.reduce((s, pe) => s + pe.event.totalInputTokens, 0);
-    const cacheRead = events.reduce((s, pe) => s + pe.event.cacheReadTokens, 0);
+    const cashEvents = g.pricedEvents.filter(isCashEvent);
+    const hasTraces = cashEvents.length > 0;
+    const cacheReadMeasurable = !hasTraces || cashEvents.some((pe) => pe.event.cacheReadAvailable !== false);
+
+    const totalInput = cashEvents.reduce((s, pe) => s + pe.event.totalInputTokens, 0);
+    const cacheRead = cashEvents.reduce((s, pe) => s + pe.event.cacheReadTokens, 0);
     const cacheHitRate = totalInput > 0 ? cacheRead / totalInput : 0;
-    const medianInput = medianNumber(events.map((pe) => pe.event.totalInputTokens));
-    const uncachedInputMicro = events.reduce((s, pe) => s + pe.priced.buckets.uncachedInput, 0);
-
-    // ── D1.1 Volatile Prefix Injection ──
-    const volatileHits = cs?.prompt?.volatilePrefixHits ?? [];
+    const medianInput = medianNumber(cashEvents.map((pe) => pe.event.totalInputTokens));
+    const uncachedInputMicro = cashEvents.reduce((s, pe) => s + pe.priced.buckets.uncachedInput, 0);
     const promptTokens = cs?.prompt?.estimatedTokens ?? 0;
-    const staticTrigger = volatileHits.length > 0 && (promptTokens >= 500 || (hasTraces && medianInput >= 1200));
-    const runtimeLowCache = hasTraces && events.length >= 15 && medianInput >= 1500 && cacheHitRate < 0.35;
 
-    if (staticTrigger || (runtimeLowCache && cs?.prompt?.isDynamic)) {
-      const rule = events[0]?.priced.rule ?? (cs?.modelId ? resolveModelPrice(ctx.catalog, cs.modelId) : null);
-      const discountFactor =
-        rule && rule.inputPerMTok > 0 ? Math.max(0.5, 1 - rule.cacheReadPerMTok / rule.inputPerMTok) : 0.85;
-      const targetGain = Math.max(0.15, 0.75 - cacheHitRate);
-      const rawSavBase = hasTraces ? Math.round(uncachedInputMicro * targetGain * discountFactor) : 0;
-      const savLo = Math.round(rawSavBase * 0.5);
-      const savHi = Math.round(rawSavBase * 0.85);
-      const uncachedTok = events.reduce((s, pe) => s + pe.event.inputTokens, 0);
+    // ── L0-08: Missing Explicit Cache Breakpoints (Anthropic) ──
+    // Guard: NEVER report "0% cache reads" when runtime traces actually show cacheRead > 0!
+    const modelStr = (cs?.modelId ?? cashEvents[0]?.event.modelId ?? "").toLowerCase();
+    const isAnthropic = modelStr.includes("claude") || cs?.sdk === "anthropic";
+    const runtimeShowsZeroCache =
+      hasTraces && cacheReadMeasurable && cashEvents.length >= 10 && cacheRead === 0 && medianInput >= 1_500;
+    const staticMissingCache =
+      !hasTraces && (promptTokens >= 1_500 || (cs?.boundToolCount ?? 0) >= 5);
 
+    if (isAnthropic && cs && !cs.hasCacheControl && (runtimeShowsZeroCache || staticMissingCache)) {
+      let simulatedSavingsMicro = 0;
+      const claims: CostClaim[] = [];
+
+      if (runtimeShowsZeroCache) {
+        // Group strictly by (sessionId ?? traceId, modelId, cacheScopeKey) so unrelated scopes never share a prefix!
+        const byScope = new Map<string, PricedLlmEvent[]>();
+        for (const pe of cashEvents) {
+          const k = cacheScopeIdOf(pe);
+          const arr = byScope.get(k) ?? [];
+          arr.push(pe);
+          byScope.set(k, arr);
+        }
+        for (const scoped of byScope.values()) {
+          if (scoped.length < 2) continue;
+          const rule = scoped[0].priced.rule ?? resolveModelPrice(ctx.catalog, scoped[0].event.modelId);
+          if (!rule) continue;
+          const baseOff = simulateScopedCacheTtl(scoped, "off", rule).costMicroUsd;
+          const sim5m = simulateScopedCacheTtl(scoped, "5m", rule).costMicroUsd;
+          const delta = baseOff - sim5m;
+          if (delta > 0) {
+            simulatedSavingsMicro += delta;
+            const share = delta / scoped.length;
+            for (const pe of scoped) {
+              claims.push({
+                eventId: pe.event.eventId,
+                bucket: "uncachedInput",
+                amountMicroUsd: Math.round(share),
+              });
+            }
+          }
+        }
+      }
+
+      if (!hasTraces || simulatedSavingsMicro > 0 || uncachedInputMicro >= 1_000_000) {
+        findings.push({
+          id: `l0-08-missing-cache-control-${g.featureKey}`,
+          ruleId: "L0-08",
+          rootKey: "missing_anthropic_cache_control",
+          uxLevel: "L0",
+          economicEvidence: runtimeShowsZeroCache && simulatedSavingsMicro > 0 ? "S" : "A",
+          category: "D1_CACHE",
+          severity: simulatedSavingsMicro >= 10_000_000 || (runtimeShowsZeroCache && cashEvents.length >= 20) ? "high" : "medium",
+          featureKey: g.featureKey,
+          title: runtimeShowsZeroCache
+            ? `Anthropic callsite has 0% cache reads across ${cashEvents.length} calls (missing \`cacheControl\`)`
+            : `Anthropic callsite (~${promptTokens.toLocaleString("en-US")} prompt tok, ${cs.boundToolCount} tool(s)) omits explicit \`cacheControl\``,
+          currentSpendMicroUsd:
+            runtimeShowsZeroCache && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+          addressableSpendMicroUsd:
+            runtimeShowsZeroCache && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+          estimatedSavings: {
+            microUsdRange:
+              runtimeShowsZeroCache && simulatedSavingsMicro > 0
+                ? known([simulatedSavingsMicro, simulatedSavingsMicro])
+                : unavailable(runtimeShowsZeroCache ? "addressable_spend_only" : "static_only"),
+            tokensRange: unavailable("cache_discount_price_reduction"),
+            confidence: runtimeShowsZeroCache && simulatedSavingsMicro > 0 ? "high" : "medium",
+            requiresBenchVerification: false,
+            formula:
+              simulatedSavingsMicro > 0
+                ? "timelineSim(off) − timelineSim(5m) across identical (session, model, scope)"
+                : "addressable_uncached_input_spend (static / no multi-step reuse proved)",
+          },
+          codeRefs: [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }],
+          traceEvidenceRefs: [
+            `${cs.file}:${cs.line} (${cs.operation}, model=${cs.modelId ?? "claude"}, cacheControl=missing)`,
+            ...(runtimeShowsZeroCache
+              ? [`${g.featureKey} (${cashEvents.length} calls, cache_read=0, median ${Math.round(medianInput).toLocaleString("en-US")} in-tok)`]
+              : []),
+          ],
+          costClaims: claims.length > 0 ? claims : undefined,
+          falsePositiveGuards: [
+            "Suppressed whenever runtime traces show cacheReadTokens > 0",
+            "Timeline simulator deducts 1.25x cold-write overhead and isolates unrelated scopes",
+          ],
+          remediation: {
+            summary: "Add explicit `cacheControl: { type: 'ephemeral' }` breakpoints on the static system prompt and final tool definition.",
+            steps: [
+              "Mark the static system block and tool list with Anthropic `cacheControl: { type: 'ephemeral' }`",
+              "Ensure static prefix exceeds Anthropic minimum threshold (1,024–4,096 tokens depending on model)",
+              "Confirm `cache_read_input_tokens` rises after deploy with zero prompt text change",
+            ],
+            codeHint: `providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } }`,
+          },
+        });
+      }
+    }
+
+    // ── L0-14: Mid-Run Cache Zeroing (Intra-Run Warm Prefix Eviction) ──
+    if (hasTraces && cacheReadMeasurable) {
+      const byTrace = new Map<string, PricedLlmEvent[]>();
+      for (const pe of cashEvents) {
+        if (!pe.event.traceId) continue;
+        const arr = byTrace.get(pe.event.traceId) ?? [];
+        arr.push(pe);
+        byTrace.set(pe.event.traceId, arr);
+      }
+
+      let zeroingEvents = 0;
+      let zeroingStepSpendMicro = 0;
+      let zeroingWasteMicro = 0;
+      let missedPrefixTokSum = 0;
+      const zeroingRefs: string[] = [];
+      const claims: CostClaim[] = [];
+
+      for (const [tid, runEvs] of byTrace) {
+        if (runEvs.length < 2) continue;
+        const ordered = [...runEvs].sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+        for (let i = 1; i < ordered.length; i++) {
+          const prev = ordered[i - 1];
+          const cur = ordered[i];
+          // Must be same model, same cacheScopeKey, and well within 5m TTL
+          if (cur.event.modelId !== prev.event.modelId) continue;
+          if ((cur.event.cacheScopeKey ?? "") !== (prev.event.cacheScopeKey ?? "")) continue;
+          const gapMs = cur.event.timestampMs - prev.event.timestampMs;
+          if (gapMs < 0 || gapMs >= 290_000) continue;
+
+          const prevWarmPrefix =
+            prev.event.cacheReadTokens + prev.event.cacheWriteShortTokens + prev.event.cacheWriteLongTokens;
+          if (prevWarmPrefix < 5_000 || prev.event.cacheReadTokens < 3_000) continue;
+
+          // Step i dropped cache reads to <20% of prior warm prefix while rewriting/paying uncached
+          const rewriteOrUncached =
+            cur.event.cacheWriteShortTokens + cur.event.cacheWriteLongTokens + cur.event.inputTokens;
+          if (cur.event.cacheReadTokens < prevWarmPrefix * 0.2 && rewriteOrUncached >= 5_000) {
+            const lostTok = Math.min(prevWarmPrefix - cur.event.cacheReadTokens, rewriteOrUncached);
+            const rule = cur.priced.rule;
+            const stepCash = cashCostOf(cur);
+            const crRate = rule ? rule.cacheReadPerMTok : 0.3;
+            const cwTok = cur.event.cacheWriteShortTokens + cur.event.cacheWriteLongTokens;
+            const actualPerMTok =
+              cwTok > 0 && cur.priced.buckets.cacheWriteShort + cur.priced.buckets.cacheWriteLong > 0
+                ? (cur.priced.buckets.cacheWriteShort + cur.priced.buckets.cacheWriteLong) / cwTok
+                : cur.event.inputTokens > 0 && cur.priced.buckets.uncachedInput > 0
+                  ? cur.priced.buckets.uncachedInput / cur.event.inputTokens
+                  : (rule?.cacheWriteShortPerMTok ?? rule?.inputPerMTok ?? 3.0);
+            const expectedReadMicro = Math.round(lostTok * crRate);
+            const rawExcess = Math.round(lostTok * Math.max(0, actualPerMTok - crRate));
+            const maxSavable = stepCash > expectedReadMicro ? stepCash - expectedReadMicro : Math.round(stepCash * 0.85);
+            const excessMicro = Math.max(0, Math.min(maxSavable, rawExcess));
+            if (excessMicro > 0) {
+              zeroingEvents += 1;
+              zeroingStepSpendMicro += stepCash > 0 ? stepCash : excessMicro + expectedReadMicro;
+              zeroingWasteMicro += excessMicro;
+              missedPrefixTokSum += lostTok;
+              claims.push({
+                eventId: cur.event.eventId,
+                bucket: cwTok > 0 ? "cacheWriteShort" : "uncachedInput",
+                amountMicroUsd: excessMicro,
+              });
+              if (zeroingRefs.length < 4) {
+                const reasonTag = cur.event.cacheMissReason ? `, diag=${cur.event.cacheMissReason}` : "";
+                zeroingRefs.push(
+                  `${tid} (step ${i}: cache_read ${Math.round(prev.event.cacheReadTokens / 1000)}k→${Math.round(cur.event.cacheReadTokens / 1000)}k in ${Math.round(gapMs / 1000)}s${reasonTag})`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (zeroingEvents >= 3 && zeroingWasteMicro >= 500_000) {
+        findings.push({
+          id: `l0-14-mid-run-cache-zeroing-${g.featureKey}`,
+          ruleId: "L0-14",
+          rootKey: "mid_run_cache_zeroing",
+          uxLevel: "L0",
+          economicEvidence: "S",
+          category: "D1_CACHE",
+          severity: zeroingWasteMicro >= 10_000_000 ? "high" : "medium",
+          featureKey: g.featureKey,
+          title: `Mid-run cache zeroing on ${zeroingEvents.toLocaleString("en-US")} step(s) dropped warm cache reads <20% within <5m`,
+          currentSpendMicroUsd: known(zeroingStepSpendMicro),
+          addressableSpendMicroUsd: known(zeroingStepSpendMicro),
+          estimatedSavings: {
+            microUsdRange: known([zeroingWasteMicro, zeroingWasteMicro]),
+            tokensRange: known([missedPrefixTokSum, missedPrefixTokSum]),
+            confidence: "high",
+            requiresBenchVerification: false,
+            formula: "sum(lostReusablePrefixTok × (actualRewriteRate − cacheReadRate)) on same-run <5m drops",
+          },
+          codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
+          traceEvidenceRefs: zeroingRefs,
+          totalMatches: zeroingEvents,
+          costClaims: claims,
+          falsePositiveGuards: [
+            "Requires identical modelId and cacheScopeKey within <290s of prior warm step",
+            "Counts only the rewrite/uncached premium above 0.1x cache-read rate",
+          ],
+          remediation: {
+            summary:
+              "Stop rebuilding system prompts, tool arrays, or earlier messages mid-run so the active prefix stays byte-identical across steps.",
+            steps: [
+              "Enable provider cache diagnostics (`diagnostics.previous_message_id` on Anthropic or `prompt_cache_options.comparison_response_id` on OpenAI Responses) to pinpoint the exact first diverging block",
+              "Keep tool definitions deterministically sorted and avoid mutating `system` or prior `messages` inside agent step hooks",
+              "Verify mid-run cache_read continuity stays monotonic across steps in `trimto replay`",
+            ],
+          },
+        });
+      }
+    }
+
+    // ── L0-15: Warm <5m Cross-Run Cache Miss (Same Session / Scope) ──
+    if (hasTraces && cacheReadMeasurable) {
+      const byScope = new Map<string, PricedLlmEvent[]>();
+      for (const pe of cashEvents) {
+        if (!pe.event.sessionId) continue; // Needs true cross-run session key
+        const k = cacheScopeIdOf(pe);
+        const arr = byScope.get(k) ?? [];
+        arr.push(pe);
+        byScope.set(k, arr);
+      }
+
+      let warmMissCount = 0;
+      let warmEligibleCount = 0;
+      let warmMissStepSpendMicro = 0;
+      let warmMissWasteMicro = 0;
+      let warmMissedTok = 0;
+      const warmMissRefs: string[] = [];
+      const claims: CostClaim[] = [];
+
+      for (const scoped of byScope.values()) {
+        if (scoped.length < 2) continue;
+        const ordered = [...scoped].sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+        for (let i = 1; i < ordered.length; i++) {
+          const prev = ordered[i - 1];
+          const cur = ordered[i];
+          // Focus on cross-run step-0 handoffs (distinct traceId) so L0-14 and L0-15 don't overlap!
+          if (cur.event.traceId && prev.event.traceId && cur.event.traceId === prev.event.traceId) continue;
+          const gapMs = cur.event.timestampMs - prev.event.timestampMs;
+          if (gapMs < 0 || gapMs >= 290_000) continue;
+
+          const prevPrefix =
+            prev.event.eligiblePrefixTokens ??
+            Math.max(
+              prev.event.cacheReadTokens + prev.event.cacheWriteShortTokens + prev.event.cacheWriteLongTokens,
+              Math.min(prev.event.totalInputTokens, cur.event.totalInputTokens),
+            );
+          if (prevPrefix < 5_000) continue;
+          warmEligibleCount += 1;
+
+          const curEligible = cur.event.eligiblePrefixTokens ?? Math.min(prevPrefix, cur.event.totalInputTokens);
+          if (cur.event.cacheReadTokens < curEligible * 0.25) {
+            const missedTok = Math.max(0, curEligible - cur.event.cacheReadTokens);
+            const rule = cur.priced.rule;
+            const stepCash = cashCostOf(cur);
+            const crRate = rule ? rule.cacheReadPerMTok : 0.3;
+            const cwTok = cur.event.cacheWriteShortTokens + cur.event.cacheWriteLongTokens;
+            const actualRate =
+              cwTok > 0 && cur.priced.buckets.cacheWriteShort + cur.priced.buckets.cacheWriteLong > 0
+                ? (cur.priced.buckets.cacheWriteShort + cur.priced.buckets.cacheWriteLong) / cwTok
+                : cur.event.inputTokens > 0 && cur.priced.buckets.uncachedInput > 0
+                  ? cur.priced.buckets.uncachedInput / cur.event.inputTokens
+                  : (rule?.inputPerMTok ?? 2.5);
+            const expectedReadMicro = Math.round(missedTok * crRate);
+            const rawWaste = Math.round(missedTok * Math.max(0, actualRate - crRate));
+            const maxSavable = stepCash > expectedReadMicro ? stepCash - expectedReadMicro : Math.round(stepCash * 0.85);
+            const wasteMicro = Math.max(0, Math.min(maxSavable, rawWaste));
+            if (wasteMicro > 0) {
+              warmMissCount += 1;
+              warmMissStepSpendMicro += stepCash > 0 ? stepCash : wasteMicro + expectedReadMicro;
+              warmMissWasteMicro += wasteMicro;
+              warmMissedTok += missedTok;
+              claims.push({
+                eventId: cur.event.eventId,
+                bucket: cwTok > 0 ? "cacheWriteShort" : "uncachedInput",
+                amountMicroUsd: wasteMicro,
+              });
+              if (warmMissRefs.length < 4) {
+                const diag = cur.event.cacheMissReason ? `, diag=${cur.event.cacheMissReason}` : "";
+                warmMissRefs.push(
+                  `${cur.event.traceId ?? cur.event.eventId} (gap=${Math.round(gapMs / 1000)}s, cr=${Math.round(cur.event.cacheReadTokens / 1000)}k/${Math.round(curEligible / 1000)}k eligible${diag})`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (warmMissCount >= 5 && warmEligibleCount >= 10 && warmMissCount / warmEligibleCount >= 0.3 && warmMissWasteMicro >= 1_000_000) {
+        const missPct = ((warmMissCount / warmEligibleCount) * 100).toFixed(1);
+        findings.push({
+          id: `l0-15-warm-5m-miss-${g.featureKey}`,
+          ruleId: "L0-15",
+          rootKey: "warm_5m_cache_miss",
+          uxLevel: "L0",
+          economicEvidence: "S",
+          category: "D1_CACHE",
+          severity: warmMissWasteMicro >= 10_000_000 ? "high" : "medium",
+          featureKey: g.featureKey,
+          title: `${missPct}% (${warmMissCount}/${warmEligibleCount}) of warm <5m cross-run calls missed eligible prefix cache`,
+          currentSpendMicroUsd: known(warmMissStepSpendMicro),
+          addressableSpendMicroUsd: known(warmMissStepSpendMicro),
+          estimatedSavings: {
+            microUsdRange: known([warmMissWasteMicro, warmMissWasteMicro]),
+            tokensRange: known([warmMissedTok, warmMissedTok]),
+            confidence: "high",
+            requiresBenchVerification: false,
+            formula: "sum(missedEligiblePrefixTok × (actualRate − cacheReadRate)) on same-session <5m handoffs",
+          },
+          codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
+          traceEvidenceRefs: warmMissRefs,
+          totalMatches: warmMissCount,
+          costClaims: claims,
+          falsePositiveGuards: [
+            "Requires identical sessionId, modelId, and cacheScopeKey with inter-run gap <290s",
+            "Excludes intra-run steps already accounted for by L0-14",
+          ],
+          remediation: {
+            summary:
+              "Stabilize cross-run prompt/tool serialization and cache routing keys so consecutive turns within 5 minutes reuse the warm prefix.",
+            steps: [
+              "Run Anthropic `diagnostics.previous_message_id` or OpenAI `prompt_cache_options.comparison_response_id` on two <5m consecutive runs to pinpoint the exact diverging token",
+              "Sort tool schemas deterministically and keep per-turn dynamic state (timestamps, view filters) strictly after the cached static prefix",
+              "On OpenAI legacy models, ensure `prompt_cache_key` is stable per prefix family rather than randomized per request",
+            ],
+          },
+        });
+      }
+    }
+
+    // ── L0-16: Bidirectional Cache TTL Optimization (5m vs 1h vs Off — Chronological Timeline!) ──
+    // Fixes broken D1.3: evaluates true inter-request gaps per (sessionId, modelId, cacheScopeKey).
+    // Never recommends switching 1h -> 5m when requests are e.g. 10 minutes apart (where 5m costs MORE)!
+    if (hasTraces) {
+      const cwEvents = cashEvents.filter(
+        (pe) => pe.event.cacheWriteLongTokens > 0 || pe.event.cacheWriteShortTokens > 0,
+      );
+      if (cwEvents.length >= 2) {
+        const byScope = new Map<string, PricedLlmEvent[]>();
+        for (const pe of cashEvents) {
+          const k = cacheScopeIdOf(pe);
+          const arr = byScope.get(k) ?? [];
+          arr.push(pe);
+          byScope.set(k, arr);
+        }
+
+        let currentSimTotal = 0;
+        let sim5mTotal = 0;
+        let sim1hTotal = 0;
+        let simOffTotal = 0;
+        let used1hCount = 0;
+        let used5mCount = 0;
+        let eligibleScopes = 0;
+        const claims: CostClaim[] = [];
+        const scopeSamples: string[] = [];
+
+        for (const [scopeKey, scoped] of byScope) {
+          const rule = scoped[0].priced.rule ?? resolveModelPrice(ctx.catalog, scoped[0].event.modelId);
+          if (!rule || rule.provider !== "anthropic") continue;
+          const has1h = scoped.some((e) => e.event.cacheWriteLongTokens > 0);
+          const has5m = scoped.some((e) => e.event.cacheWriteShortTokens > 0);
+          if (!has1h && !has5m) continue;
+          eligibleScopes += 1;
+          if (has1h) used1hCount += 1;
+          else used5mCount += 1;
+
+          const curMode: "1h" | "5m" = has1h ? "1h" : "5m";
+          const cCur = simulateScopedCacheTtl(scoped, curMode, rule).costMicroUsd;
+          const c5m = simulateScopedCacheTtl(scoped, "5m", rule).costMicroUsd;
+          const c1h = simulateScopedCacheTtl(scoped, "1h", rule).costMicroUsd;
+          const cOff = simulateScopedCacheTtl(scoped, "off", rule).costMicroUsd;
+          currentSimTotal += cCur;
+          sim5mTotal += c5m;
+          sim1hTotal += c1h;
+          simOffTotal += cOff;
+
+          if (scopeSamples.length < 4 && scoped.length >= 2) {
+            const ordered = [...scoped].sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+            const maxGapMin = Math.round(
+              ordered
+                .slice(1)
+                .reduce((m, e, idx) => Math.max(m, e.event.timestampMs - ordered[idx].event.timestampMs), 0) / 60_000,
+            );
+            scopeSamples.push(`${scopeKey.split("::")[0]} (${scoped.length} calls, max gap ${maxGapMin}m, mode=${curMode})`);
+          }
+        }
+
+        if (eligibleScopes > 0 && currentSimTotal > 0) {
+          const candidates: Array<{ mode: "5m" | "1h" | "off"; cost: number }> = [
+            { mode: "5m", cost: sim5mTotal },
+            { mode: "1h", cost: sim1hTotal },
+            { mode: "off", cost: simOffTotal },
+          ];
+          candidates.sort((a, b) => a.cost - b.cost);
+          const best = candidates[0];
+          const netSavings = currentSimTotal - best.cost;
+          const dominantCurMode: "1h" | "5m" = used1hCount >= used5mCount ? "1h" : "5m";
+
+          if (best.mode !== dominantCurMode && netSavings >= 500_000) {
+            const cwSpend = cashEvents.reduce(
+              (s, e) => s + e.priced.buckets.cacheWriteShort + e.priced.buckets.cacheWriteLong,
+              0,
+            );
+            const perEv = Math.round(netSavings / Math.max(1, cwEvents.length));
+            for (const pe of cwEvents) {
+              claims.push({
+                eventId: pe.event.eventId,
+                bucket: dominantCurMode === "1h" ? "cacheWriteLong" : "cacheWriteShort",
+                amountMicroUsd: perEv,
+              });
+            }
+
+            const isNeverReused = best.mode === "off";
+            const ruleId = isNeverReused ? "L0-17" : "L0-16";
+            const rootKey = isNeverReused ? "cache_write_never_reused" : "cache_ttl_1h_overpay";
+            const title = isNeverReused
+              ? `Cache writes across ${eligibleScopes} scope(s) are rarely reused within TTL; disabling writes on one-shot prefixes saves net cost`
+              : best.mode === "5m"
+                ? `Timeline simulation across ${eligibleScopes} scope(s) shows 5m TTL beats current 1h TTL (inter-request gaps don't recoup 2.0× write premium)`
+                : `Timeline simulation across ${eligibleScopes} scope(s) shows 1h TTL beats current 5m TTL (5–60m inter-request reuse recoups 2.0× write)`;
+
+            findings.push({
+              id: `${ruleId.toLowerCase()}-ttl-${g.featureKey}`,
+              ruleId,
+              rootKey,
+              uxLevel: "L0",
+              economicEvidence: "S",
+              category: "D1_CACHE",
+              severity: netSavings >= 10_000_000 ? "high" : "medium",
+              featureKey: g.featureKey,
+              title,
+              currentSpendMicroUsd: known(cwSpend > 0 ? cwSpend : currentSimTotal),
+              addressableSpendMicroUsd: known(cwSpend > 0 ? cwSpend : currentSimTotal),
+              estimatedSavings: {
+                microUsdRange: known([netSavings, netSavings]),
+                tokensRange: known([0, 0]),
+                confidence: "high",
+                requiresBenchVerification: false,
+                formula: `chronologicalTimeline(${dominantCurMode}) − chronologicalTimeline(${best.mode}) across ${eligibleScopes} isolated scope(s)`,
+              },
+              codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
+              traceEvidenceRefs:
+                scopeSamples.length > 0
+                  ? scopeSamples
+                  : [`${g.featureKey} (${eligibleScopes} scopes, sim ${dominantCurMode}→${best.mode})`],
+              totalMatches: eligibleScopes,
+              costClaims: claims,
+              falsePositiveGuards: [
+                "Simulates true inter-request timestamps per (sessionId, modelId, cacheScopeKey)",
+                "Evaluates 5m, 1h, and off bidirectionally; never recommends a switch that increases simulated cost",
+              ],
+              remediation: {
+                summary:
+                  best.mode === "off"
+                    ? "Remove ephemeral cache breakpoints on one-shot prefixes that are never read again before expiry."
+                    : `Switch ephemeral cache TTL from \`${dominantCurMode}\` to \`${best.mode}\` on this workflow.`,
+                steps: [
+                  `Configure cache breakpoint TTL to \`${best.mode}\` based on observed inter-request reuse gaps`,
+                  "Verify net cache_write + cache_read spend drops on `trimto replay` and `trimto compare`",
+                ],
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // ── L0-19: OpenAI prompt_cache_key Misconfiguration (Static) ──
+    if (
+      cs?.promptCacheKeyExpr &&
+      /(?:uuid|randomUUID|Date\.now|new\s+Date|Math\.random|requestId|traceId|spanId)/i.test(cs.promptCacheKeyExpr)
+    ) {
       findings.push({
-        id: `d1-volatile-prefix-${g.featureKey}`,
-        rootKey: "volatile_prefix_cache_killer",
+        id: `l0-19-openai-cache-key-${g.featureKey}`,
+        ruleId: "L0-19",
+        rootKey: "openai_cache_key_misconfig",
+        uxLevel: "L0",
+        economicEvidence: "A",
         category: "D1_CACHE",
-        severity: rawSavBase >= 15_000_000 || (hasTraces && cacheHitRate < 0.15 && events.length >= 20) ? "high" : "medium",
+        severity: "high",
+        featureKey: g.featureKey,
+        title: `OpenAI \`prompt_cache_key\` uses a per-request dynamic value (\`${cs.promptCacheKeyExpr}\`), preventing cache routing reuse`,
+        currentSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+        addressableSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+        estimatedSavings: {
+          microUsdRange: unavailable("addressable_spend_only"),
+          tokensRange: unavailable("cache_discount_price_reduction"),
+          confidence: "high",
+          requiresBenchVerification: false,
+          formula: "addressable_uncached_input_spend (use stable prefix-family key and measure cache hit delta)",
+        },
+        codeRefs: [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }],
+        traceEvidenceRefs: [`${cs.file}:${cs.line} (prompt_cache_key=${cs.promptCacheKeyExpr})`],
+        remediation: {
+          summary: "Replace per-request UUID/timestamp `prompt_cache_key` with a stable key shared by requests using the same static prefix.",
+          steps: [
+            "Key `prompt_cache_key` by workflow/prompt-version hash rather than request ID or timestamp",
+            "Verify `input_tokens_details.cached_tokens` increases after deploy",
+          ],
+        },
+      });
+    }
+
+    // ── L1-01: Volatile Prefix Injection (Fixed: NEVER triggers at >=70% hit rate; NO magic multiplier!) ──
+    const volatileHits = cs?.prompt?.volatilePrefixHits ?? [];
+    const staticVolatileTrigger = volatileHits.length > 0 && (promptTokens >= 500 || (hasTraces && medianInput >= 1200));
+    const runtimeLowCache =
+      hasTraces && cacheReadMeasurable && cashEvents.length >= 15 && medianInput >= 1500 && cacheHitRate < 0.5;
+    // Guard: if runtime traces prove cacheHitRate >= 0.70, do NOT fire a false volatile-prefix savings claim!
+    const runtimeHealthyCache = hasTraces && cacheReadMeasurable && cashEvents.length >= 5 && cacheHitRate >= 0.7;
+
+    if (!runtimeHealthyCache && (staticVolatileTrigger || (runtimeLowCache && cs?.prompt?.isDynamic))) {
+      findings.push({
+        id: `l1-01-volatile-prefix-${g.featureKey}`,
+        ruleId: "L1-01",
+        rootKey: "volatile_prefix_cache_killer",
+        uxLevel: "L1",
+        economicEvidence: "A",
+        category: "D1_CACHE",
+        severity: uncachedInputMicro >= 15_000_000 || (hasTraces && cacheHitRate < 0.15 && cashEvents.length >= 20) ? "high" : "medium",
         featureKey: g.featureKey,
         title: hasTraces
-          ? `Cache hit rate is only ${(cacheHitRate * 100).toFixed(1)}% across ${events.length} calls (median ${Math.round(medianInput / 100) / 10}k input) with volatile prefix tokens`
+          ? `Cache hit rate is only ${(cacheHitRate * 100).toFixed(1)}% across ${cashEvents.length} calls (median ${Math.round(medianInput / 100) / 10}k input) with volatile prefix tokens`
           : `Dynamic/volatile variable (${volatileHits[0]?.pattern ?? "runtime param"}) interpolated in system prompt prefix (~${promptTokens.toLocaleString("en-US")} est. tokens)`,
         currentSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+        addressableSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
         estimatedSavings: {
-          microUsdRange: hasTraces && savHi > 0 ? known([savLo, savHi]) : unavailable("static_only"),
-          tokensRange: hasTraces ? known([Math.round(uncachedTok * 0.35), Math.round(uncachedTok * 0.65)]) : unavailable("static_only"),
-          confidence: hasTraces && staticTrigger ? "high" : "medium",
-          requiresBenchVerification: false,
-          formula: "uncachedInputCost × (0.75 − cacheHitRate) × (1 − r_cr/r_in) × [0.5, 0.85]",
+          microUsdRange: unavailable(hasTraces ? "addressable_spend_only" : "static_only"),
+          tokensRange: unavailable("cache_discount_price_reduction"),
+          confidence: hasTraces && staticVolatileTrigger ? "high" : "medium",
+          requiresBenchVerification: true,
+          formula: "addressable_uncached_input_spend (verify exact prefix cache lift via replay / bench)",
         },
         codeRefs: cs
           ? [
@@ -58,152 +645,83 @@ export function detectCacheIssues(ctx: DetectorContext): Finding[] {
             ]
           : [],
         traceEvidenceRefs: [
-          ...volatileHits.slice(0, 2).map((h) => `${cs?.prompt?.sourceFile ?? cs?.file ?? g.featureKey}:${(cs?.prompt?.sourceLine ?? cs?.line ?? 1) + h.lineOffset} (${h.pattern} at ${Math.round(h.positionRatio * 100)}% of prefix)`),
+          ...volatileHits.slice(0, 2).map(
+            (h) =>
+              `${cs?.prompt?.sourceFile ?? cs?.file ?? g.featureKey}:${(cs?.prompt?.sourceLine ?? cs?.line ?? 1) + h.lineOffset} (${h.pattern} at ${Math.round(h.positionRatio * 100)}% of prefix)`,
+          ),
           ...(hasTraces
-            ? [`${g.featureKey} (${events.length} calls, cache hit ${(cacheHitRate * 100).toFixed(1)}%, median ${Math.round(medianInput).toLocaleString("en-US")} in-tok)`]
+            ? [`${g.featureKey} (${cashEvents.length} calls, cache hit ${(cacheHitRate * 100).toFixed(1)}%, median ${Math.round(medianInput).toLocaleString("en-US")} in-tok)`]
             : []),
         ].slice(0, 3),
+        falsePositiveGuards: [
+          "Suppressed when runtime cacheHitRate >= 70%",
+          "Reports addressable uncached input spend pool instead of heuristic percentage savings",
+        ],
         remediation: {
-          summary: "Move volatile timestamps, IDs, and per-tenant values to the end of the prompt or the user message so the static prefix caches byte-for-byte.",
+          summary: "Move volatile timestamps, IDs, and per-tenant values to the end of the prompt or user message so the static prefix caches byte-for-byte.",
           steps: [
             "Keep all static instructions, formatting rules, and schemas verbatim at the top of `system` / `instructions`",
             "Append per-request metadata (date, tenant/user/store IDs, dynamic state) at the bottom or inside the `user` turn",
-            "Re-check `cache_read_input_tokens` ratio after deploy (target ≥75% on repeated calls)",
+            "Verify cache hit rate lift via `trimto replay` (prefixHash) and instruction adherence via `trimto bench`",
           ],
         },
         metrics: {
           cacheHitRatePct: Number((cacheHitRate * 100).toFixed(1)),
-          calls: events.length,
+          calls: cashEvents.length,
         },
       });
     }
 
-    // ── D1.2 Missing Explicit Cache Breakpoints (Anthropic) ──
-    const modelStr = (cs?.modelId ?? events[0]?.event.modelId ?? "").toLowerCase();
-    const isAnthropic = modelStr.includes("claude") || cs?.sdk === "anthropic";
-    const missingAnthropicCache =
-      isAnthropic &&
-      cs &&
-      !cs.hasCacheControl &&
-      (promptTokens >= 1500 || cs.boundToolCount >= 5 || (hasTraces && events.length >= 15 && cacheRead === 0 && medianInput >= 1500));
-
-    if (missingAnthropicCache) {
-      const rawSavBase = hasTraces ? Math.round(uncachedInputMicro * 0.72 * 0.9) : 0;
-      const savLo = Math.round(rawSavBase * 0.5);
-      const savHi = Math.round(rawSavBase * 0.85);
+    // ── L2-09: Sliding-Window History Front-Slicing (Static — L2 because history drop impacts memory recall) ──
+    if (cs?.hasSlidingHistorySlice) {
       findings.push({
-        id: `d1-missing-cache-control-${g.featureKey}`,
-        rootKey: "missing_anthropic_cache_control",
+        id: `l2-09-sliding-window-${g.featureKey}`,
+        ruleId: "L2-09",
+        rootKey: "sliding_window_prefix_bust",
+        uxLevel: "L2",
+        economicEvidence: "A",
         category: "D1_CACHE",
-        severity: rawSavBase >= 15_000_000 || (hasTraces && cacheRead === 0 && events.length >= 20) ? "high" : "medium",
+        severity: "medium",
         featureKey: g.featureKey,
-        title: hasTraces
-          ? `Anthropic callsite has 0% cache reads across ${events.length} calls (missing \`cacheControl\`)`
-          : `Anthropic callsite (~${promptTokens.toLocaleString("en-US")} prompt tok, ${cs.boundToolCount} tool(s)) omits explicit \`cacheControl\``,
+        title: `Front-slicing conversation history (\`messages.slice(-N)\`) mutates the prompt prefix every turn`,
         currentSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
+        addressableSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
         estimatedSavings: {
-          microUsdRange: hasTraces && savHi > 0 ? known([savLo, savHi]) : unavailable("static_only"),
-          tokensRange: unavailable("cache_discount_price_reduction"),
-          confidence: hasTraces ? "high" : "medium",
-          requiresBenchVerification: false,
-          formula: "uncachedInputCost × 0.72 × 0.90 × [0.5, 0.85]",
+          microUsdRange: unavailable(hasTraces ? "addressable_spend_only" : "static_only"),
+          tokensRange: unavailable("cache_prefix_stability"),
+          confidence: "medium",
+          requiresBenchVerification: true,
+          formula: "addressable_uncached_input_spend (must verify cold vs warm window cut via replay + bench)",
         },
         codeRefs: [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }],
-        traceEvidenceRefs: [
-          `${cs.file}:${cs.line} (${cs.operation}, model=${cs.modelId ?? "claude"}, cacheControl=missing)`,
-          ...(hasTraces ? [`${g.featureKey} (${events.length} calls, cache_read=0, median ${Math.round(medianInput).toLocaleString("en-US")} in-tok)`] : []),
+        traceEvidenceRefs: [`${cs.file}:${cs.line} (history front-slice passed into ${cs.operation})`],
+        qualityRisks: [
+          "Dropping earlier turns can erase user constraints, preferences, or multi-turn task state",
+          "Truncating inside a warm TTL window busts prefix cache and can INCREASE spend",
         ],
         remediation: {
-          summary: "Add explicit `cacheControl: { type: 'ephemeral' }` breakpoints on the static system prompt and final tool definition.",
+          summary: "Avoid dropping oldest messages inside warm cache windows; apply coarse cold-boundary cuts and verify recall on `trimto bench`.",
           steps: [
-            "Mark the static system block and tool list with Anthropic `cacheControl: { type: 'ephemeral' }`",
-            "Ensure static prefix exceeds Anthropic minimum threshold (1,024–4,096 tokens depending on model)",
+            "Pin static system instructions + tools ahead of a cache breakpoint",
+            "Trigger window cuts only on cold steps (after TTL expiry) so warm multi-step runs stay cached",
+            "Run Dual-Gate `trimto replay` + `trimto bench` before changing truncation thresholds",
           ],
-          codeHint: `providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } }`,
         },
       });
     }
 
-    // ── D1.3 1h Cache Write TTL Overpay on Single-Turn / Low-Reuse Calls (Runtime) ──
-    if (hasTraces) {
-      const cw1hEvents = events.filter((pe) => pe.event.cacheWriteLongTokens > 0);
-      if (cw1hEvents.length >= 5) {
-        const byTrace = new Map<string, typeof cw1hEvents>();
-        for (const pe of events) {
-          const tid = pe.event.traceId ?? pe.event.sessionId ?? pe.event.eventId;
-          const arr = byTrace.get(tid) ?? [];
-          arr.push(pe);
-          byTrace.set(tid, arr);
-        }
-        let wastedCw1hMicro = 0;
-        let wastedCount = 0;
-        const sampleRefs: string[] = [];
-        for (const [tid, runEvs] of byTrace) {
-          const runCw1hTok = runEvs.reduce((s, e) => s + e.event.cacheWriteLongTokens, 0);
-          if (runCw1hTok <= 0) continue;
-          const runCrTok = runEvs.reduce((s, e) => s + e.event.cacheReadTokens, 0);
-          const spanMs =
-            runEvs.reduce((m, e) => Math.max(m, e.event.timestampMs), 0) -
-            runEvs.reduce((m, e) => Math.min(m, e.event.timestampMs), Number.POSITIVE_INFINITY);
-          // 1h TTL costs 2.0x vs 5m TTL 1.25x -> 37.5% extra write premium wasted when single-turn or <4m with low reuse
-          if (runEvs.length <= 2 || (spanMs < 240_000 && runCrTok < runCw1hTok * 1.5)) {
-            const cw1hCost = runEvs.reduce((s, e) => s + e.priced.buckets.cacheWriteLong, 0);
-            wastedCw1hMicro += cw1hCost;
-            wastedCount += 1;
-            if (sampleRefs.length < 5) {
-              sampleRefs.push(`${tid} (${runEvs.length} step(s), cw1h=${Math.round(runCw1hTok / 1000)}k, reuse=${(runCrTok / Math.max(runCw1hTok, 1)).toFixed(1)}×)`);
-            }
-          }
-        }
-        if (wastedCw1hMicro >= 500_000) {
-          // Switching 1h (2.0x) -> 5m (1.25x) saves 37.5% of the write cost
-          const premium = Math.round(wastedCw1hMicro * 0.375);
-          findings.push({
-            id: `d1-ttl-1h-mismatch-${g.featureKey}`,
-            rootKey: "cache_ttl_1h_overpay",
-            category: "D1_CACHE",
-            severity: premium >= 10_000_000 ? "high" : "medium",
-            featureKey: g.featureKey,
-            title: `${wastedCount} short-lived run(s) paid 1h cache-write TTL (2.0×) instead of 5m TTL (1.25×)`,
-            currentSpendMicroUsd: known(wastedCw1hMicro),
-            estimatedSavings: {
-              microUsdRange: known([Math.round(premium * 0.65), Math.round(premium * 0.95)]),
-              tokensRange: known([0, 0]),
-              confidence: "high",
-              requiresBenchVerification: false,
-              formula: "shortRunCw1hCost × (2.0 − 1.25)/2.0 × [0.65, 0.95]",
-            },
-            codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
-            traceEvidenceRefs: sampleRefs,
-            totalMatches: wastedCount,
-            remediation: {
-              summary: "Switch short-lived or single-turn workflows from `1h` ephemeral cache TTL to standard `5m` TTL.",
-              steps: [
-                "Use default 5m `ephemeral` TTL for runs completing within 5 minutes",
-                "Reserve 1h TTL strictly for multi-turn interactive sessions with long human think pauses",
-              ],
-            },
-          });
-        }
-      }
-    }
-
-    // ── D1.5 Cache-Write Cost Dominance / Cold History Churn (Runtime) ──
-    // On Anthropic Claude, 5m cache-write bills at 1.25x (12.5x cache-read!). Even with ~85-90%
-    // token cache-hit rate, cold per-run history rewrites (TTL expiry or window shifts) can eat >50% of the bill.
-    if (hasTraces && events.length >= 20) {
-      const cwShortMicro = events.reduce((s, pe) => s + pe.priced.buckets.cacheWriteShort, 0);
-      const cwLongMicro = events.reduce((s, pe) => s + pe.priced.buckets.cacheWriteLong, 0);
-      const cwTotalMicro = cwShortMicro + cwLongMicro;
-      const featureCostMicro = events.reduce(
-        (s, pe) => s + (pe.priced.costMicroUsd.kind === "known" ? pe.priced.costMicroUsd.value : 0),
+    // ── L2-10: Cold History Cache-Write Dominance (Addressable Spend Pool ONLY — NO [0.25, 0.50] magic multiplier!) ──
+    if (hasTraces && cashEvents.length >= 20) {
+      const cwTotalMicro = cashEvents.reduce(
+        (s, pe) => s + pe.priced.buckets.cacheWriteShort + pe.priced.buckets.cacheWriteLong,
         0,
       );
+      const featureCostMicro = cashEvents.reduce((s, pe) => s + cashCostOf(pe), 0);
       const cwShareOfSpend = featureCostMicro > 0 ? cwTotalMicro / featureCostMicro : 0;
 
       if (cwTotalMicro >= 20_000_000 && cwShareOfSpend >= 0.35) {
-        const byTrace = new Map<string, typeof events>();
-        for (const pe of events) {
+        const byTrace = new Map<string, PricedLlmEvent[]>();
+        for (const pe of cashEvents) {
           const tid = pe.event.traceId ?? pe.event.sessionId ?? pe.event.eventId;
           const arr = byTrace.get(tid) ?? [];
           arr.push(pe);
@@ -234,27 +752,29 @@ export function detectCacheIssues(ctx: DetectorContext): Finding[] {
         }
         topColdRuns.sort((a, b) => b.costMicro - a.costMicro);
         const avgFirstCw = firstStepCount > 0 ? Math.round(firstStepCwTok / firstStepCount) : 0;
-        const avgSteps = firstStepCount > 0 ? events.length / firstStepCount : 1;
+        const avgSteps = firstStepCount > 0 ? cashEvents.length / firstStepCount : 1;
         const totalCwTok = firstStepCwTok + intraRunCwTok;
         const firstStepPct = totalCwTok > 0 ? Math.round((firstStepCwTok / totalCwTok) * 100) : 0;
 
         if (avgFirstCw >= 4_000 || cwShareOfSpend >= 0.45) {
-          const savLo = Math.round(cwTotalMicro * 0.25);
-          const savHi = Math.round(cwTotalMicro * 0.5);
           findings.push({
-            id: `d1-cache-write-dominance-${g.featureKey}`,
+            id: `l2-10-cold-history-cache-write-${g.featureKey}`,
+            ruleId: "L2-10",
             rootKey: "cache_write_cost_dominance",
+            uxLevel: "L2",
+            economicEvidence: "A",
             category: "D1_CACHE",
             severity: cwTotalMicro >= 50_000_000 ? "high" : "medium",
             featureKey: g.featureKey,
-            title: `Cache writes consume ${(cwShareOfSpend * 100).toFixed(1)}% of spend (${firstStepPct}% on step-0 cold history, avg ${(avgFirstCw / 1000).toFixed(1)}k tok/run across ${firstStepCount.toLocaleString("en-US")} runs, avg ${avgSteps.toFixed(1)} steps/run)`,
+            title: `Cache writes consume ${(cwShareOfSpend * 100).toFixed(1)}% of spend (${firstStepPct}% on step-0 cold history, avg ${(avgFirstCw / 1000).toFixed(1)}k tok/run across ${firstStepCount.toLocaleString("en-US")} runs)`,
             currentSpendMicroUsd: known(cwTotalMicro),
+            addressableSpendMicroUsd: known(cwTotalMicro),
             estimatedSavings: {
-              microUsdRange: known([savLo, savHi]),
-              tokensRange: known([Math.round(totalCwTok * 0.25), Math.round(totalCwTok * 0.5)]),
+              microUsdRange: unavailable("addressable_spend_only"),
+              tokensRange: unavailable("addressable_spend_only"),
               confidence: "medium",
-              requiresBenchVerification: false,
-              formula: "cacheWriteCost × [0.25, 0.50] (history compaction, stable window boundaries, avoiding cold rewrites on short runs)",
+              requiresBenchVerification: true,
+              formula: "addressable_cache_write_spend (must test cold window-cut vs compaction in trimto replay + bench)",
             },
             codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
             traceEvidenceRefs: [
@@ -264,13 +784,17 @@ export function detectCacheIssues(ctx: DetectorContext): Finding[] {
                 .map((r) => `${r.tid} (step-0 cw=${Math.round(r.cwTok / 1000)}k tok, ${r.steps} steps)`),
             ],
             totalMatches: firstStepCount,
+            qualityRisks: [
+              "Lossy history compaction/truncation can drop earlier constraints or user preferences",
+              "Rolling summaries applied on warm turns bust prefix cache and often INCREASE total spend — always test via `trimto replay` first",
+            ],
             remediation: {
               summary:
-                "Shrink per-run cold history writes by compacting older turns into a stable summary, avoiding per-turn front-slicing of message windows, and checking whether short 1–2 step runs even benefit from caching dynamic history.",
+                "Test cold-boundary window cuts (zero-summary, preserving warm cache) or structured compaction via Dual-Gate `trimto replay` + `trimto bench`.",
               steps: [
-                "Compact old conversation history into a concise rolling summary instead of replaying 15k–40k cold history tokens after 5m TTL expiry",
-                "Avoid sliding-window front-slicing (`rowsInView` / `slice(-N)`) on every turn—truncate only at coarse boundaries so in-window turns stay cached",
-                "Check inter-run session gaps: if users reply within 5–60 min, selectively benchmark 1h TTL on the conversation breakpoint; if gaps exceed 1h, skip caching volatile history on 1-step runs",
+                "First resolve any L0 cache bugs (L0-14 mid-run zeroing, L0-15 warm <5m miss, L0-16 TTL) before truncating history",
+                "Run `trimto replay` ($0) comparing cold-only `window_cut` vs `cold_compaction` — reject any strategy that busts warm cache or adds net overhead",
+                "Verify zero multi-turn recall regression on critical cases with `trimto bench` before rollout",
               ],
             },
             metrics: {
@@ -281,38 +805,6 @@ export function detectCacheIssues(ctx: DetectorContext): Finding[] {
           });
         }
       }
-    }
-
-    // ── D1.4 Sliding-Window History Truncation (Static) ──
-    if (cs?.hasSlidingHistorySlice) {
-      findings.push({
-        id: `d1-sliding-window-${g.featureKey}`,
-        rootKey: "sliding_window_prefix_bust",
-        category: "D1_CACHE",
-        severity: "medium",
-        featureKey: g.featureKey,
-        title: `Front-slicing conversation history (\`messages.slice(-N)\`) mutates the prompt prefix every turn`,
-        currentSpendMicroUsd: hasTraces && uncachedInputMicro > 0 ? known(uncachedInputMicro) : unavailable("static_only"),
-        estimatedSavings: {
-          microUsdRange:
-            hasTraces && uncachedInputMicro > 0
-              ? known([Math.round(uncachedInputMicro * 0.25), Math.round(uncachedInputMicro * 0.55)])
-              : unavailable("static_only"),
-          tokensRange: unavailable("cache_prefix_stability"),
-          confidence: "medium",
-          requiresBenchVerification: false,
-          formula: "uncachedInputCost × [0.25, 0.55]",
-        },
-        codeRefs: [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }],
-        traceEvidenceRefs: [`${cs.file}:${cs.line} (history front-slice inside ${cs.enclosingFunction ?? "handler"})`],
-        remediation: {
-          summary: "Avoid dropping oldest messages every turn; keep a stable cached prefix and compact only at coarse milestone boundaries.",
-          steps: [
-            "Pin static system instructions + tools ahead of a cache breakpoint",
-            "Replace per-turn sliding `slice(-N)` with periodic summary compaction every 10–20 turns",
-          ],
-        },
-      });
     }
   }
 

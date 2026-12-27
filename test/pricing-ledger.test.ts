@@ -65,7 +65,7 @@ describe("Pricing & Ledger Invariants", () => {
     assert.equal(ledger.overall.costMicroUsd.kind, "unavailable");
     assert.deepEqual(ledger.overall.unpricedModels, ["custom-internal-v99"]);
 
-    // Custom/unlisted model WITH reportedCostUsd still apportions cache & long-context cliff surcharge accurately
+    // Custom/unlisted model WITH reportedCostUsd preserves authoritative total WITHOUT fabricating a synthetic long-context cliff!
     const customCliffEv = normalizeLlmRecord(
       {
         modelId: "openai/custom-long-v1",
@@ -78,8 +78,10 @@ describe("Pricing & Ledger Invariants", () => {
       catalog,
     )!;
     const customPriced = priceEvent(customCliffEv, catalog);
-    assert.equal(customPriced.appliedLongContextCliff, true);
-    assert.ok(customPriced.buckets.longContextSurcharge > 100_000);
-    assert.ok(customPriced.buckets.cacheRead > 0);
+    assert.equal(customPriced.costMicroUsd.kind, "known");
+    assert.equal(customPriced.costMicroUsd.value, 400_000);
+    assert.equal(customPriced.pricingUnknown, true);
+    assert.equal(customPriced.appliedLongContextCliff, false);
+    assert.equal(customPriced.buckets.longContextSurcharge, 0);
   });
 });

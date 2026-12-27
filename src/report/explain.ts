@@ -1,4 +1,5 @@
-import type { Finding } from "../core/types.js";
+import type { EconomicEvidenceKind, Finding, UxSafetyLevel } from "../core/types.js";
+import { evidenceOf, uxLevelOf } from "../detectors/index.js";
 
 export type ReportLang = "en" | "zh";
 
@@ -14,6 +15,9 @@ export type VerificationGate = "replay_required" | "infra";
 export interface GroupedRootCause {
   readonly refNum: string;
   readonly rootKey: string;
+  readonly uxLevel: UxSafetyLevel;
+  readonly economicEvidence: EconomicEvidenceKind;
+  readonly ruleIds: string[];
   readonly track: "direct" | "bench";
   readonly verificationGate: VerificationGate;
   readonly verifyNote: string;
@@ -21,6 +25,7 @@ export interface GroupedRootCause {
   readonly mechanism: string;
   readonly actionSummary: string;
   readonly steps: string[];
+  readonly qualityRisks: string[];
   readonly severity: Finding["severity"];
   readonly features: string[];
   readonly totalSpendMicroUsd: number | null;
@@ -28,121 +33,149 @@ export interface GroupedRootCause {
   readonly findings: Finding[];
 }
 
-const INFRA_ROOT_KEYS = new Set<string>([
-  "missing_anthropic_cache_control",
-  "cache_ttl_1h_overpay",
-  "retry_amplification",
-  "priority_tier_surcharge",
-  "uninstrumented_callsites",
-  "telemetry_strips_cost_metadata",
-]);
-
 const VERIFY_NOTES_EN: Record<string, string> = {
-  cache_write_cost_dominance:
-    "Replay-verify that compacting history does not drop multi-turn context or trigger user follow-ups that erase savings.",
-  oversized_tool_output:
-    "Replay-verify that field projection/truncation keeps every field the model needs so it does not re-call tools in a loop.",
-  unbounded_agent_loop:
-    "Replay-verify on complex multi-step tasks that tightening step/budget caps does not drop completion rate.",
-  long_context_pricing_cliff:
-    "Replay-verify that proactive context trimming preserves cache prefixes (avoiding 0.1× read → 1.25× write regression) and accuracy.",
-  volatile_prefix_cache_killer:
-    "Verify after moving dynamic fields to the tail that cache_read hit rate rises and instruction adherence stays flat.",
-  sliding_window_prefix_bust:
-    "Replay-verify that milestone compaction holds memory recall while raising cache hit rate.",
-  eager_tool_schema_bloat:
-    "Replay-verify that deferred Tool Search still discovers required tools without adding extra search turns.",
-  oversized_static_prompt:
-    "Replay-verify via trimto bench that moving reference sections out of system instructions does not regress edge-case rules.",
-  flagship_model_overprovisioning:
-    "Verify via trimto bench on real cases that the cheaper tier holds critical pass rate AND does not take extra steps that erase savings.",
-  excessive_reasoning_budget:
-    "Verify via trimto bench that lowering reasoning effort actually lowers billed cost (not ignored by gateway or offset by extra turns) with 0 critical drops.",
-  unbatched_loop_llm_calls:
-    "Verify via trimto bench that batching items preserves per-item accuracy and JSON schema validity.",
-  output_length_truncation:
-    "Replay-verify that concise output rules eliminate length_limit errors without dropping required output fields.",
-  server_tool_fees:
-    "Verify that cached search TTL stays fresh enough for user queries while cutting live search calls.",
   missing_anthropic_cache_control:
-    "No prompt text change — confirm cache_read_input_tokens rises in telemetry after deploy.",
+    "Zero prompt text change — confirm cache_read_input_tokens rises in telemetry after deploy.",
+  mid_run_cache_zeroing:
+    "Zero semantic change — verify cache_read continuity stays monotonic across intra-run steps via provider cache diagnostics & trimto replay.",
+  warm_5m_cache_miss:
+    "Zero semantic change — run provider cache diagnostics across two <5m consecutive runs to fix prefix drift and confirm cache hit lift.",
   cache_ttl_1h_overpay:
-    "No behavior change — confirm cache_write cost drops and cache hit rate remains stable after switching to 5m TTL.",
+    "Zero behavior change — verify net cache_write + cache_read spend drops on trimto replay & trimto compare.",
+  cache_write_never_reused:
+    "Zero behavior change — remove breakpoints on one-shot prefixes and confirm write surcharge disappears.",
+  openai_cache_key_misconfig:
+    "Zero prompt text change — switch to a stable prefix-family key and confirm cached_tokens rises.",
+  pretty_json_prompt_bloat:
+    "Zero semantic change — compact JSON parses identically; verify token drop directly.",
+  inner_tool_error_storm:
+    "Improves UX & speed — fix failing tools and circuit-break repeated identical tool errors while keeping the first error for recovery.",
+  no_progress_tool_loop:
+    "Improves UX & speed — deduplicate repeated identical tool calls and verify task completion improves.",
+  exact_duplicate_request:
+    "Zero UX change — verify idempotency lock prevents double-billing on retried triggers/webhooks.",
+  cancelled_stream_billing:
+    "Zero UX change — verify AbortSignal stops generation when interactive clients disconnect.",
   retry_amplification:
-    "No prompt change — verify unit/integration tests for transient 429/5xx handling and fast-fail on schema errors.",
+    "Zero prompt change — verify unit/integration tests for transient 429/5xx handling and fast-fail on terminal errors.",
+  provider_batch_eligible:
+    "Zero accuracy change — identical per-item requests routed through Provider Batch API (24h window, 50% token discount).",
   priority_tier_surcharge:
-    "No quality change — verify background job latency SLA remains within acceptable window.",
-  uninstrumented_callsites:
-    "Pure observability plumbing — zero model behavior change; verify usage rows appear with expected functionId.",
-  telemetry_strips_cost_metadata:
-    "Pure telemetry plumbing — verify cost_usd and cache write tokens populate without storing raw prompts.",
+    "Zero quality change — confirm latency SLA permits standard or async tier.",
+  responses_background_discount:
+    "Zero quality change — verify async job SLA fits 2h (30% off) or 8h (40% off) completion window.",
+  oversized_tool_output:
+    "Lossless toModelOutput projection (compact JSON / UI-only dead fields / TOON or TSV with Decode(Encode(X))===X) — verify via trimto replay (window stability) & trimto bench (format comprehension).",
+  volatile_prefix_cache_killer:
+    "Verify after moving dynamic fields to the tail via trimto replay (prefixHash) and trimto bench (instruction adherence).",
+  dynamic_tool_masking:
+    "Verify on your provider that keeping schemas fixed with allowed_tools preserves cache hits without exposing unauthorized tools.",
+  eager_tool_schema_bloat:
+    "Verify via trimto bench that deferred Tool Search / defer_loading discovers required tools without adding extra search turns that offset savings.",
+  oversized_static_prompt:
+    "Verify via trimto bench that progressive skill splitting holds edge-case adherence and lowers net Cost per Successful Task (CPP).",
+  unbatched_loop_llm_calls:
+    "Verify via trimto bench that bounded item batching preserves per-item recall and schema validity.",
+  output_length_truncation:
+    "Verify that chunking/pipeline fixes eliminate length_limit errors without dropping required output fields.",
+  long_context_pricing_cliff:
+    "Verify via trimto replay + trimto bench that keeping context below the verified cliff preserves warm cache and accuracy.",
+  cache_write_cost_dominance:
+    "L2 quality & cache risk — must pass Dual-Gate trimto replay (warm cache preserved) + trimto bench (zero critical multi-turn recall drops).",
+  sliding_window_prefix_bust:
+    "L2 memory & cache risk — replace per-turn front-slicing with cold-boundary cuts verified on trimto replay + trimto bench.",
+  unbounded_agent_loop:
+    "L2 completion risk — cleanly finishing long runs are not waste; verify step/budget caps on complex tasks with trimto bench.",
+  flagship_model_overprovisioning:
+    "L2 model-capability risk — must pass paired trimto bench on real cases (zero critical drops AND lower Cost per Successful Task).",
+  excessive_reasoning_budget:
+    "L2 reasoning-depth risk — must pass paired trimto bench proving real billed cost drops without extra turns or missed edge cases.",
+  verbosity_reduction:
+    "L2 UX-detail risk — verify via trimto bench that shorter responses retain all explanations/citations users expect.",
+  server_tool_fees:
+    "L2 freshness/factuality risk — verify cached search TTL keeps factual accuracy and citations intact.",
 };
 
 const VERIFY_NOTES_ZH: Record<string, string> = {
-  cache_write_cost_dominance:
-    "需通过回放/灰度验证：历史摘要压缩不会丢失多轮关键记忆，也不会引发用户反复追问抵消省钱效果。",
-  oversized_tool_output:
-    "需通过回放验证：截断/字段裁剪未误删决策所需字段，不会导致模型反复重调工具反而增加费用。",
-  unbounded_agent_loop:
-    "需在复杂多步用例上回放验证：收紧步数与预算上限后，正常复杂任务的完成率不下滑。",
-  long_context_pricing_cliff:
-    "需通过回放验证：前置上下文裁剪不会破坏已有缓存前缀（防止 0.1× 读退化为 1.25× 写），且不丢关键细节。",
-  volatile_prefix_cache_killer:
-    "需在灰度/回放验证：把动态变量移至末尾后缓存命中率真实上升，且指令遵循度无波动。",
-  sliding_window_prefix_bust:
-    "需通过回放验证：改为阶段性摘要归档后多轮记忆不退化且缓存命中率提升。",
-  eager_tool_schema_bloat:
-    "需通过回放验证：改为延迟工具检索（Tool Search）后仍能准确召回目标工具，且不明显增加额外调用步数。",
-  oversized_static_prompt:
-    "需用 trimto bench 验证：将低频段落拆出系统提示词后，边界规则遵循度 0 退化。",
-  flagship_model_overprovisioning:
-    "必须用 trimto bench 实测：降档模型在核心用例上 0 退化，且单次通过总费用（含步数）确实下降。",
-  excessive_reasoning_budget:
-    "必须用 trimto bench 实测：降低思考预算在当前网关确实降低实付费用（不因兜底或多走步数反增），且核心质量不掉。",
-  unbatched_loop_llm_calls:
-    "需用 trimto bench 验证：合批处理不稀释单条准确率，输出 Schema 校验 100% 通过。",
-  output_length_truncation:
-    "需通过回放验证：收紧输出格式后消除截断重试，且不缺失业务必需字段。",
-  server_tool_fees:
-    "需验证搜索缓存 TTL 在满足时效前提下确实降低外部搜索次数。",
   missing_anthropic_cache_control:
-    "纯缓存断点配置（不改提示词正文），上线后核对 cache_read_input_tokens 上升即可。",
+    "零提示词正文变更（L0）— 上线后核对 cache_read_input_tokens 上升即可。",
+  mid_run_cache_zeroing:
+    "零语义变更（L0）— 用厂商原生缓存诊断 API 与 trimto replay 定位首分歧块，修复运行中缓存归零。",
+  warm_5m_cache_miss:
+    "零语义变更（L0）— 对比两条 <5m 相邻请求的原生缓存诊断结果，稳定前缀与工具序列化顺序。",
   cache_ttl_1h_overpay:
-    "不改模型行为，切换 5m TTL 后核对缓存写入花费下降且命中率未明显下滑即可。",
+    "零行为变更（L0）— 按时间线模拟切换至更优 TTL 后，核对缓存写入 + 读取总费下降即可。",
+  cache_write_never_reused:
+    "零行为变更（L0）— 去掉一次性前缀的缓存断点，直接消除无效写入溢价。",
+  openai_cache_key_misconfig:
+    "零提示词变更（L0）— 将随机 prompt_cache_key 改为按前缀族稳定键并核对 cached_tokens 上升。",
+  pretty_json_prompt_bloat:
+    "零语义变更（L0）— 去掉缩进空白解析结果 100% 等价，直接复核分词差额。",
+  inner_tool_error_storm:
+    "改善体验与速度（L0）— 修复高报错工具并对同参重复失败加熔断（保留首次报错供模型纠偏）。",
+  no_progress_tool_loop:
+    "改善体验与速度（L0）— 对同参同结果只读工具去重或提前收敛循环。",
+  exact_duplicate_request:
+    "零体验影响（L0）— 通过幂等键/singleflight 避免同一请求被重复计费。",
+  cancelled_stream_billing:
+    "零体验影响（L0）— 透传 AbortSignal，客户端断开后及时中止流式计费。",
   retry_amplification:
-    "纯重试链路收敛（不改模型提示词），跑单测确认瞬态 429/5xx 正常重试、Schema 错误立即中止。",
+    "零提示词变更（L0）— 收敛单层重试，对 4xx/Schema/内容拦截等终止错误立即快速失败。",
+  provider_batch_eligible:
+    "零准确率风险（L0）— 逐条独立请求切至厂商 Batch API（24h 窗口立省 50% Token 费）。",
   priority_tier_surcharge:
-    "不改输出质量，核对离线任务耗时仍在 SLA 内即可。",
-  uninstrumented_callsites:
-    "纯可观测性基建（零行为变更），上线后确认新埋点正常写入 functionId 与 Token 数值。",
-  telemetry_strips_cost_metadata:
-    "纯遥测透传修复（零行为变更），确认 cost_usd 与缓存写入字段正常回填且不落库原文。",
+    "零质量影响（L0）— 核对离线任务 SLA 后切回标准/Batch 通道。",
+  responses_background_discount:
+    "零质量影响（L0）— 核对离线窗口满足 2h（省 30%）或 8h（省 40%）后配置 completion_window。",
+  oversized_tool_output:
+    "须在 toModelOutput 做无损投影（紧缩 JSON / UI 专用死字段 / 满足可逆校验的 TOON 或 TSV），并用 trimto replay 核验不破坏历史窗口切点 + trimto bench 核验模型理解等价。",
+  volatile_prefix_cache_killer:
+    "架构调整（L1）— 动态变量后置后用 trimto replay (prefixHash) 验缓存命中提升，用 trimto bench 验指令遵循度。",
+  dynamic_tool_masking:
+    "架构调整（L1）— 固定工具定义并改用 allowed_tools/activeTools，须验证目标厂商缓存行为且独立做服务端鉴权。",
+  eager_tool_schema_bloat:
+    "架构调整（L1）— 用 trimto bench 验证延迟工具检索（Tool Search / defer_loading）召回率不降且不因额外搜索轮次反贵。",
+  oversized_static_prompt:
+    "架构调整（L1）— 用 trimto bench 验证 Skill 渐进披露在边界规则上 0 退化且净 CPP 下降。",
+  unbatched_loop_llm_calls:
+    "架构调整（L1）— 用 trimto bench 验证有界合批不稀释逐条召回率与 Schema 合法性。",
+  output_length_truncation:
+    "架构调整（L1）— 通过分块或原生结构化输出消除截断，严禁盲目压低合理 max_output_tokens。",
+  long_context_pricing_cliff:
+    "架构调整（L1）— 用 trimto replay + trimto bench 验证留在断崖线内时不破坏热缓存且精度不掉。",
+  cache_write_cost_dominance:
+    "L2 质量与缓存双风险 — 必须通过双门禁：trimto replay 证明不击穿热缓存 + trimto bench 证明核心多轮记忆 0 退化。",
+  sliding_window_prefix_bust:
+    "L2 记忆与缓存风险 — 避免热窗内逐轮切片，改冷边界裁剪前须经 replay + bench 验证。",
+  unbounded_agent_loop:
+    "L2 完成率风险 — 正常收尾的长步数任务不是浪费；下调步数上限前须用 trimto bench 验证复杂任务完成率。",
+  flagship_model_overprovisioning:
+    "L2 模型能力风险 — 必须通过配对 trimto bench 实测：核心用例 0 退化且单次成功任务成本（CPP）净下降。",
+  excessive_reasoning_budget:
+    "L2 推理深度风险 — 必须通过配对 trimto bench 实测：实付费用确实下降且不引入多步返工或边界漏判。",
+  verbosity_reduction:
+    "L2 体验细节风险 — 须用 trimto bench 确认缩短输出不会丢失用户需要的解释与依据。",
+  server_tool_fees:
+    "L2 时效与事实风险 — 须验证搜索缓存 TTL 不影响事实准确率与来源完整性。",
 };
 
-export function getVerificationMeta(rootKey: string, lang: ReportLang): { gate: VerificationGate; note: string } {
-  const gate: VerificationGate = INFRA_ROOT_KEYS.has(rootKey) ? "infra" : "replay_required";
+export function getVerificationMeta(
+  rootKey: string,
+  lang: ReportLang,
+  uxLevel: UxSafetyLevel = "L1",
+  requiresBench = true,
+): { gate: VerificationGate; note: string } {
+  const gate: VerificationGate = uxLevel === "L0" && !requiresBench ? "infra" : "replay_required";
   const table = lang === "zh" ? VERIFY_NOTES_ZH : VERIFY_NOTES_EN;
   const note =
     table[rootKey] ??
     (lang === "zh"
-      ? "上线前建议通过 trimto bench 或小流量灰度验证真实省钱且质量无下滑。"
-      : "Verify real cost savings and zero quality regression via trimto bench or canary before full rollout.");
+      ? "上线前建议通过 trimto replay / trimto bench 或小流量灰度验证真实净省钱且质量无下滑。"
+      : "Verify net cost reduction and zero quality regression via trimto replay / trimto bench before full rollout.");
   return { gate, note };
 }
 
 const ROOT_COPY_EN: Record<string, RootCauseCopy> = {
-  volatile_prefix_cache_killer: {
-    title: "Volatile Variables in System Prompt Prefix Breaking Prompt Cache",
-    mechanism:
-      "Prompt caching requires a byte-identical prefix. Interpolating timestamps, UUIDs, or per-tenant IDs near the top of system instructions invalidates cache hits on every call.",
-    actionSummary:
-      "Pin static instructions and schemas at the top; move timestamps, UUIDs, and tenant IDs to the tail or user turn.",
-    steps: [
-      "Keep static rules, role instructions, and output schemas verbatim at the top of `system` / `instructions`",
-      "Move per-request metadata (date, tenant/user/store IDs, dynamic state) to the end or into the `user` message",
-      "Verify `cache_read_input_tokens` rises to ≥75% on repeated calls after deploy",
-    ],
-  },
   missing_anthropic_cache_control: {
     title: "Missing Explicit Cache Breakpoints on Large Anthropic Prompts",
     mechanism:
@@ -154,418 +187,750 @@ const ROOT_COPY_EN: Record<string, RootCauseCopy> = {
       "Ensure the cached prefix meets Anthropic's minimum token threshold (1,024–4,096 tokens by model)",
     ],
   },
+  mid_run_cache_zeroing: {
+    title: "Mid-Run Cache Zeroing Dropping Warm Prefix Within <5 Minutes",
+    mechanism:
+      "An earlier step in the same run had warm cache reads, but a subsequent step within <5m dropped cache reads to <20% and rewrote the prefix at full/1.25× cost.",
+    actionSummary:
+      "Use native provider cache diagnostics to find the exact diverging block and keep mid-run system/tool/history prefixes immutable.",
+    steps: [
+      "Query Anthropic `diagnostics.previous_message_id` or OpenAI `prompt_cache_options.comparison_response_id` on a zeroing pair",
+      "Keep system prompts, tool ordering, and earlier messages append-only during an active run",
+    ],
+  },
+  warm_5m_cache_miss: {
+    title: "Warm <5m Cross-Run Cache Misses on Same Session & Scope",
+    mechanism:
+      "Consecutive runs in the same session and model scope arrived within <5 minutes of a warm prefix yet missed >75% of eligible cached tokens.",
+    actionSummary:
+      "Pin deterministic prefix/tool serialization and stable cache routing keys so consecutive <5m turns hit warm cache.",
+    steps: [
+      "Compare two <5m consecutive requests via native provider cache diagnostics to pinpoint the first diverging byte",
+      "Sort tool definitions deterministically and move per-turn dynamic metadata strictly after cached static blocks",
+    ],
+  },
   cache_ttl_1h_overpay: {
-    title: "1-Hour Cache Write TTL Paid on Short-Lived Runs",
+    title: "Suboptimal Cache Write TTL Based on Chronological Inter-Request Gaps",
     mechanism:
-      "1h ephemeral cache writes bill at 2.0× base input vs. 1.25× for 5m TTL—wasting 37.5% of write cost on single-turn or sub-5m runs.",
+      "Chronological simulation across isolated `(session, model, scope)` timelines shows switching ephemeral TTL reduces total cache_write + cache_read spend.",
     actionSummary:
-      "Switch short-lived and single-turn workflows to default 5m TTL; reserve 1h TTL strictly for long interactive sessions.",
+      "Align ephemeral cache TTL (`5m` vs `1h`) with observed inter-request return gaps verified by timeline simulation.",
     steps: [
-      "Set ephemeral cache TTL to 5m for runs finishing within 5 minutes",
-      "Keep 1h TTL only on interactive threads with multi-minute user think pauses",
+      "Update cache breakpoint TTL to the timeline-optimal tier",
+      "Verify net cache_write + cache_read reduction on `trimto replay` and post-deploy `trimto compare`",
     ],
   },
-  cache_write_cost_dominance: {
-    title: "Cold History Rewrites Driving Cache-Write Cost Dominance (>35% of Spend)",
+  cache_write_never_reused: {
+    title: "Cache Writes Never Reused Within TTL Window",
     mechanism:
-      "Cache-write tokens cost 12.5× more than cache-read tokens (1.25× vs. 0.10× base input). Even with 80–90% token cache-hit rates, rewriting 10k–40k history tokens on step-0 of every run (after 5m TTL expiry or sliding-window shifts) dominates total spend.",
+      "Prefixes paid 1.25×/2.0× cache-write surcharges but received 0 reads before TTL expiration.",
     actionSummary:
-      "Compact old history into a concise rolling summary, keep message window boundaries stable, and avoid rewriting large volatile history on short 1–2 step runs.",
+      "Remove ephemeral cache breakpoints on one-shot prefixes that do not repeat within their TTL.",
     steps: [
-      "Summarize older turns into a compact rolling state instead of re-sending 15k–40k cold history tokens after 5m TTL expiry",
-      "Replace per-turn sliding-window front truncation with coarse milestone compaction so active threads preserve prefix cache hits",
-      "Check inter-run session gaps: selectively test 1h TTL if users return within 5–60 min, or skip history cache breakpoints on single-step cold runs",
+      "Disable cache breakpoints on one-shot/non-repeating workflows while keeping them on multi-step sessions",
     ],
   },
-  sliding_window_prefix_bust: {
-    title: "Per-Turn History Front-Slicing Mutating Cached Prefix",
+  openai_cache_key_misconfig: {
+    title: "Randomized OpenAI `prompt_cache_key` Preventing Cache Reuse",
     mechanism:
-      "Dropping oldest messages via `slice(-N)` or `shift()` shifts the entire prompt prefix every turn, invalidating downstream cache hits.",
+      "Setting `prompt_cache_key` to a per-request UUID, timestamp, or trace ID defeats cache routing affinity.",
     actionSummary:
-      "Pin static system + tool prefix behind a cache breakpoint and summarize history at coarse milestones instead of slicing every turn.",
+      "Key `prompt_cache_key` stably by static prefix/workflow family instead of per-request random values.",
     steps: [
-      "Keep the static prefix immutable before the first cache breakpoint",
-      "Replace per-turn `slice(-N)` with milestone summary compaction every 10–20 turns",
+      "Replace UUID/timestamp `prompt_cache_key` with a stable prefix-family identifier",
+      "Confirm `input_tokens_details.cached_tokens` rises after deploy",
     ],
   },
-  unbounded_agent_loop: {
-    title: "Multi-Step Agent Loops Running Without Tight Step or Budget Caps",
+  pretty_json_prompt_bloat: {
+    title: "Pretty-Printed `JSON.stringify(..., null, 2)` Bloat in Model Input",
     mechanism:
-      "Every extra step in a multi-step agent loop replays the entire accumulated conversation and tool history, compounding cost quadratically.",
+      "Formatting JSON with 2-space indentation adds purely cosmetic whitespace tokens while parsing identically.",
     actionSummary:
-      "Cap `maxSteps` / `stopWhen` to realistic p95 bounds, add a per-run token/USD circuit breaker, and isolate exploratory loops.",
+      "Switch to compact `JSON.stringify(value)` (or verified lossless TOON/TSV for uniform tables) in `toModelOutput`.",
     steps: [
-      "Lower `maxSteps` / `stopWhen` to realistic p95 bounds (e.g. 10–20 steps) and enforce a cumulative token/USD stop",
-      "Abort or escalate early when identical tool calls repeat without state progress",
-      "Offload broad exploratory searches to isolated read-only subagents that return concise summaries",
+      "Remove indentation arguments from `JSON.stringify` sent into prompts or tool outputs",
+    ],
+  },
+  inner_tool_error_storm: {
+    title: "Inner Tool Error Storm Burning LLM Loop Steps on Repeated Failures",
+    mechanism:
+      "Tool execution failures (`tool-error` / MCP `isError`) return into the agent loop while model HTTP status stays `ok`, causing repeated futile retries.",
+    actionSummary:
+      "Fix failing tool implementations/schemas and circuit-break identical tool failures after 2 attempts while preserving the 1st error.",
+    steps: [
+      "Inspect the top failing tool's error rate, parameters, and upstream failures",
+      "Keep the 1st structured error in context for self-correction; short-circuit identical repeated `(tool, args)` errors",
+    ],
+  },
+  no_progress_tool_loop: {
+    title: "No-Progress Identical Tool Loop Repeating ≥3× Without State Change",
+    mechanism:
+      "The agent invoked the exact same tool with identical arguments and received identical results ≥3 times in one run.",
+    actionSummary:
+      "Memoize idempotent read-only tool calls per run and stop the loop when tool state stops progressing.",
+    steps: [
+      "Cache identical read-only `(toolName, argsHash)` results within a run",
+      "Add a no-progress guard in `stopWhen` so the agent finalizes instead of looping",
+    ],
+  },
+  exact_duplicate_request: {
+    title: "Exact Duplicate Billed Requests Within 60s",
+    mechanism:
+      "Requests carrying identical fingerprints and models were billed multiple times within 60 seconds (e.g., duplicate webhooks or concurrent double-triggers).",
+    actionSummary:
+      "Add idempotency keys / in-flight singleflight deduplication before calling the LLM SDK.",
+    steps: [
+      "Deduplicate concurrent identical requests via an in-flight Promise map or KV lock",
+      "Make webhook/event handlers idempotent before triggering generation",
+    ],
+  },
+  cancelled_stream_billing: {
+    title: "Streaming Calls Continuing to Generate After Client Disconnect",
+    mechanism:
+      "Without propagating `AbortSignal`, provider generation runs to completion and bills output tokens even after the client disconnects.",
+    actionSummary:
+      "Propagate `req.signal` / `AbortSignal` to interactive streaming calls.",
+    steps: [
+      "Pass `abortSignal: req.signal` (or `{ signal }`) into streaming SDK calls",
+    ],
+  },
+  provider_batch_eligible: {
+    title: "Offline / Async Workload Running Synchronously (Eligible for 50% Batch API)",
+    mechanism:
+      "Non-interactive cron/worker/backfill jobs running on standard synchronous APIs forego automatic 50% Batch API discounts.",
+    actionSummary:
+      "Submit identical per-item requests via Provider Batch API (50% token discount, 0% accuracy impact).",
+    steps: [
+      "Route offline jobs to OpenAI, Anthropic, or Gemini Batch API (24h window)",
+      "Keep items as independent batch requests rather than merging unrelated prompts",
+    ],
+  },
+  responses_background_discount: {
+    title: "OpenAI Responses Background Job Missing Discounted 2h/8h Completion Window",
+    mechanism:
+      "Async `background: true` jobs can specify `completion_window` of `2h` (30% off) or `8h` (40% off) on supported models.",
+    actionSummary:
+      "Configure `completion_window: '2h'` or `'8h'` on offline background jobs whose SLA permits it.",
+    steps: [
+      "Set `completion_window` matching job SLA and verify fallback handling",
     ],
   },
   oversized_tool_output: {
-    title: "Oversized Tool Outputs (≥12 KB) Re-Read Across Downstream Steps",
+    title: "Oversized Tool Outputs Entering Model Context (Lossless `toModelOutput` Opportunity)",
     mechanism:
-      "Large raw JSON, HTML, SQL rows, or file dumps returned by tools remain in message history and are re-read on every subsequent step.",
+      "Verified large tool outputs entering model input are written and re-read across downstream agent steps.",
     actionSummary:
-      "Project only required fields, cap tool return payloads (~4 KB) with pagination, or process raw blobs inside sandbox/Code Mode scripts.",
+      "Apply lossless projection at `toModelOutput` (compact JSON, explicit UI-only dead-field stripping, MCP double-payload dedup, or round-trip verified TOON/TSV) without mutating `execute`.",
     steps: [
-      "Filter and project tool results (`toModelOutput`) to essential fields before returning to the model",
-      "Truncate raw files, logs, or `JSON.stringify(...)` payloads above ~4 KB with total-count/pagination hints",
-      "Use Code Mode or sandbox scripts for multi-row data processing so raw records stay out of LLM context",
+      "Keep raw tool `execute` semantics intact and transform strictly inside `toModelOutput`",
+      "Strip explicit UI-only dead fields (unused URLs, duplicate wrappers) and deduplicate MCP `content`/`structuredContent`",
+      "Verify cache window boundaries in `trimto replay` and format comprehension in `trimto bench`",
+    ],
+  },
+  volatile_prefix_cache_killer: {
+    title: "Volatile Variables in System Prompt Prefix Breaking Prompt Cache",
+    mechanism:
+      "Prompt caching requires a byte-identical prefix. Interpolating timestamps, UUIDs, or per-tenant IDs near the top invalidates cache hits.",
+    actionSummary:
+      "Pin static instructions and schemas at the top; move volatile metadata to the tail or user turn and verify via replay + bench.",
+    steps: [
+      "Keep static rules, role instructions, and output schemas verbatim at the top of `system` / `instructions`",
+      "Move per-request metadata (date, tenant/user/store IDs, dynamic state) to the end or `user` turn",
+      "Verify cache hit lift via `trimto replay` (prefixHash) and adherence via `trimto bench`",
+    ],
+  },
+  dynamic_tool_masking: {
+    title: "`prepareStep` Mutating Tool Definitions Instead of Masking Allowed Tools",
+    mechanism:
+      "Dynamically adding or removing tool definitions between steps changes the prompt prefix and busts prefix caching.",
+    actionSummary:
+      "Keep tool schemas fixed and deterministically sorted; constrain step choices via `activeTools` / `allowed_tools`.",
+    steps: [
+      "Define a stable tool set and mask allowed tools per step (verifying provider cache behavior)",
+      "Always enforce tool authorization independently on the server",
     ],
   },
   eager_tool_schema_bloat: {
-    title: "Large Toolsets Eagerly Bound on Every Request Without Deferred Loading",
+    title: "Large Toolsets Eagerly Bound With Unused Tools (MCP Tool Search / `defer_loading`)",
     mechanism:
-      "Injecting dozens of full JSON/Zod tool definitions on every turn inflates baseline input tokens even when most tools are rarely called.",
+      "Injecting full schemas for unused tools on every request inflates baseline input tokens.",
     actionSummary:
-      "Move secondary tools behind deferred Tool Search (`toolSearch` / `defer_loading`) or Code Mode, and remove 0-call tools.",
+      "Move secondary tools behind deferred Tool Search (`defer_loading` / `toolSearch()`) and verify discovery recall + net turns on `trimto bench`.",
     steps: [
-      "Bind only core high-frequency tools eagerly; defer remaining tools behind `find_tools` / `toolSearch()`",
-      "Drop tools with 0 calls in the observation window from this workflow",
-      "Trim verbose Zod `.describe()` text on remaining eager schemas",
+      "Keep core high-frequency tools eagerly bound; defer secondary tools behind Tool Search",
+      "Remove confirmed 0-call tools from this workflow",
+      "Verify net Cost per Successful Task (including search turns) on `trimto bench`",
     ],
   },
   oversized_static_prompt: {
-    title: "Large Sections Always Loaded in Static System Instructions",
+    title: "Monolithic Static System Prompt / Skill Loaded on Every Call",
     mechanism:
-      "Oversized static prompts (≥14 KB) or duplicated blocks add fixed input overhead on every call.",
+      "Bundling multiple independent workflow guides into one always-loaded system prompt adds input overhead on every step.",
     actionSummary:
-      "Deduplicate repeated text and offload rare workflow sections into on-demand skills, verifying zero regressions on `trimto bench`.",
+      "Split independent guides into progressive on-demand skills while keeping core safety rules permanent; verify via `trimto bench`.",
     steps: [
-      "Check ROI vs. total spend first—skip trimming small prompts representing <1% of spend",
-      "Move rarely triggered guides into on-demand skills or RAG lookups",
-      "Validate rule adherence on representative + edge cases with `trimto bench`",
-    ],
-  },
-  flagship_model_overprovisioning: {
-    title: "High-Volume Tasks Routed Primarily to Flagship Models (Unverified Tiering)",
-    mechanism:
-      "Routing high-volume or scoped tasks primarily to flagship models pays 2×–15× higher unit rates; verify on real replay traffic before shifting routing defaults.",
-    actionSummary:
-      "Run `trimto bench` on real replay cases comparing current flagship vs. a mid/light-tier model before changing defaults.",
-    steps: [
-      "Collect 10–30 representative + critical edge-case replay inputs into `.trimto/cases.jsonl`",
-      "Run `trimto bench` comparing pass rate, latency, and Cost per Passed Case against a mid/light-tier model",
-      "Promote the cheaper tier only if verdict is `IMPROVED` with zero critical-case regressions",
-    ],
-  },
-  excessive_reasoning_budget: {
-    title: "High Reasoning Budget Enabled on Routine or Multi-Step Tool Turns",
-    mechanism:
-      "High reasoning effort bills hidden thinking tokens at full output rates on every turn—including routine tool-glue steps.",
-    actionSummary:
-      "Benchmark lowering `reasoning` / `thinking` budget to `medium` or `low` via `trimto bench`.",
-    steps: [
-      "Compare `reasoning: 'medium'` and `'low'` vs. `'high'` on real replay cases with `trimto bench`",
-      "Reserve high reasoning strictly for complex planning turns rather than routine tool formatting",
+      "Check ROI against total spend first — well-cached static prompts may represent <1% of bill",
+      "Split distinct workflow sections into indexed on-demand skills",
+      "Verify rule adherence and net CPP via `trimto bench`",
     ],
   },
   retry_amplification: {
-    title: "Nested Retry Loops & Failed-Call Storms Multiplying Token Spend",
+    title: "Terminal Error Retries & Stacked Retry Layers Multiplying Failed Spend",
     mechanism:
-      "Stacking a manual retry loop on top of SDK `maxRetries`, or retrying terminal schema/content errors identically, multiplies wasted tokens.",
+      "Retrying deterministic 4xx/schema/content-filter errors or stacking manual loops on SDK `maxRetries` multiplies wasted spend (excludes length truncations).",
     actionSummary:
-      "Consolidate retries into one layer and fail fast on non-transient schema or content-filter errors.",
+      "Consolidate retries into one layer and fail fast on non-transient errors.",
     steps: [
-      "Remove outer `for`-loop retries where SDK `maxRetries` already handles 429/5xx (or set `maxRetries: 0` inside custom loops)",
-      "Abort immediately on terminal schema-validation or content-filter errors instead of resending identical prompts",
+      "Remove outer retry loops where SDK `maxRetries` already handles transient 429/5xx (or set `maxRetries: 0`)",
+      "Abort immediately on deterministic 4xx, schema, or content-filter errors",
     ],
   },
   unbatched_loop_llm_calls: {
     title: "Per-Item LLM Calls Inside Loops Without Chunking or Batching",
     mechanism:
-      "Calling an LLM once per array item repeats the full system prompt and per-call overhead N times instead of amortizing across batches.",
+      "Calling an LLM once per array item repeats fixed prompt overhead N times.",
     actionSummary:
-      "Group items into bounded batches (5–20 items or ≤8 KB/call) and verify per-item accuracy via `trimto bench`.",
+      "Prefer Provider Batch API (L0-38) for offline jobs, or benchmark bounded chunks on `trimto bench`.",
     steps: [
-      "Split input arrays into bounded chunks (e.g., ≤8 KB chars per call) returning an array keyed by item ID",
-      "Resolve deterministic items via rules/lookup before invoking the LLM",
-      "Verify batch size does not dilute accuracy with `trimto bench`",
+      "Check if Provider Batch API (50% off, zero accuracy risk) fits first",
+      "Benchmark bounded item chunks (5–20 items) on `trimto bench` for per-item recall",
     ],
   },
   output_length_truncation: {
-    title: "Calls Hitting `length_limit` Truncation and Producing Unusable Output",
+    title: "Calls Hitting `length_limit` Truncation (Incomplete Output Pipeline)",
     mechanism:
-      "Hitting `max_tokens` mid-JSON discards the generation and triggers full-cost retries.",
+      "Hitting output limits mid-generation discards work or triggers expensive regenerations.",
     actionSummary:
-      "Tighten output verbosity and chunk oversized inputs so generations complete cleanly below output caps.",
+      "Chunk oversized inputs or use native Structured Outputs rather than blindly lowering `max_output_tokens`.",
     steps: [
-      "Instruct concise JSON without prose commentary and set a calibrated `maxOutputTokens`",
-      "Chunk oversized inputs so expected output fits safely inside the model output limit",
+      "Check whether hidden reasoning tokens are crowding visible output inside `max_output_tokens`",
+      "Split oversized generation tasks and adopt native Structured Outputs (`text.format` / `output_config.format`)",
     ],
   },
   long_context_pricing_cliff: {
-    title: "Requests Crossing Vendor Long-Context Pricing Cliffs (>200k / >272k)",
+    title: "Requests Crossing Verified Long-Context Pricing Cliffs",
     mechanism:
-      "Crossing a provider's long-context threshold doubles the unit rate across the entire prompt, not just the excess tokens.",
+      "Crossing a model's verified pricing cliff (>200k / >272k where applicable) doubles the unit rate across the entire prompt.",
     actionSummary:
-      "Compact or trim context below ~160k–180k tokens so runs stay in standard pricing tiers.",
+      "Stay below the verified cliff using lossless `toModelOutput` projection, indexed retrieval, or replay-verified cold-boundary caps.",
     steps: [
-      "Add an application-level compaction/trim trigger at ~160k–180k input tokens",
-      "Replace full document stuffing with indexed retrieval",
+      "Apply L0 lossless `toModelOutput` projection first",
+      "Validate any pre-cliff compaction via Dual-Gate `trimto replay` + `trimto bench`",
     ],
   },
   priority_tier_surcharge: {
-    title: "Priority-Tier Surcharge Paid on Non-Interactive Workloads",
+    title: "Priority-Tier Surcharge (+50%) Paid on Eligible Workloads",
     mechanism:
-      "Priority inference adds a +50% surcharge, whereas async/offline jobs qualify for standard rates or Batch API (-50%).",
+      "Priority/fast inference adds a +50% surcharge; offline workloads qualify for standard rates or 50% Batch discounts.",
     actionSummary:
-      "Move background and offline jobs off priority tier onto standard or Batch API.",
+      "Move non-interactive workloads off Priority tier onto standard or Batch API.",
     steps: [
-      "Reserve `priority` tier strictly for user-facing latency SLAs",
-      "Route nightly/async jobs to provider Batch API for an automatic 50% discount",
+      "Reserve Priority tier strictly for interactive user latency SLAs",
+      "Route offline jobs to Provider Batch API or Responses 2h/8h background windows",
+    ],
+  },
+  cache_write_cost_dominance: {
+    title: "Cold History Cache-Write Pool (L2 — Requires Dual-Gate Replay + Bench)",
+    mechanism:
+      "Cache-write tokens bill at 1.25×–2.0× (12.5× cache-read). Cold step-0 history rewrites represent a large addressable pool, but warm-turn rolling summaries often REGRESS total cost.",
+    actionSummary:
+      "Fix L0 cache bugs first, then test cold-only window cuts vs structured compaction through Dual-Gate `trimto replay` + `trimto bench`.",
+    steps: [
+      "Resolve any L0-14 / L0-15 / L0-16 cache bugs first",
+      "Run `trimto replay` ($0) verifying candidate reduces $/day without warm-prefix evictions",
+      "Run `trimto bench` verifying 0 critical multi-turn recall drops before rollout",
+    ],
+  },
+  sliding_window_prefix_bust: {
+    title: "Per-Turn History Front-Slicing Mutating Cached Prefix (L2)",
+    mechanism:
+      "Dropping oldest messages every turn via `slice(-N)` shifts the prefix (breaking warm cache) and drops earlier context.",
+    actionSummary:
+      "Replace per-turn front-slicing with cold-boundary window cuts verified on `trimto replay` + `trimto bench`.",
+    steps: [
+      "Pin static prefix behind a cache breakpoint and trigger cuts strictly on cold steps",
+      "Verify multi-turn recall on critical cases with `trimto bench`",
+    ],
+  },
+  unbounded_agent_loop: {
+    title: "High-Step Multi-Step Runs / High Step Cap Pool (L2 — Quality-Sensitive)",
+    mechanism:
+      "Multi-step runs accumulate context linearly per step; however, cleanly completing complex tasks are legitimate work, not guaranteed waste.",
+    actionSummary:
+      "Fix L0 tool error storms first, add a generous failure circuit breaker, and test subagent isolation or step bounds via `trimto bench`.",
+    steps: [
+      "Resolve L0-33 tool error storms and L0-34 no-progress loops first",
+      "Offload broad search into isolated subagents (L1-08) before cutting step limits",
+      "Verify complex task completion rate via `trimto bench` before tightening caps",
+    ],
+  },
+  flagship_model_overprovisioning: {
+    title: "Flagship Model Spend Pool (L2 — Quality-Sensitive Tiering Candidate)",
+    mechanism:
+      "Pay-as-you-go traffic routed to flagship models represents an addressable spend pool; actual savings depend on whether a mid-tier model holds critical quality AND Cost per Successful Task (CPP).",
+    actionSummary:
+      "Run paired `trimto bench` comparing flagship vs mid-tier on real cases with critical-case hard veto before changing routing.",
+    steps: [
+      "Collect 10–30 representative + critical edge cases into `.trimto/cases.jsonl`",
+      "Run paired `trimto bench` checking pass rate, critical veto, and full-task CPP",
+      "Ship only if verdict is `IMPROVED` with zero critical regressions",
+    ],
+  },
+  excessive_reasoning_budget: {
+    title: "Reasoning / Thinking Token Spend Pool (L2 — Quality-Sensitive)",
+    mechanism:
+      "Hidden reasoning/thinking tokens bill at output rates across turns; lowering effort can save spend but risks shallow planning or extra recovery turns.",
+    actionSummary:
+      "Benchmark lower reasoning/thinking budgets on paired `trimto bench` measuring full-task CPP and edge-case accuracy.",
+    steps: [
+      "Compare `medium` / `low` vs current effort on paired `trimto bench`",
+      "Keep high thinking budgets on complex planning steps; only adjust verified routine turns",
+    ],
+  },
+  verbosity_reduction: {
+    title: "High Output Verbosity Spend Pool (L2 — UX-Sensitive)",
+    mechanism:
+      "Explicit high verbosity settings increase output tokens; lowering verbosity may remove explanations or detail users rely on.",
+    actionSummary:
+      "Test lower `verbosity` via `trimto bench` (independently of native Structured Outputs).",
+    steps: [
+      "Benchmark `verbosity: 'medium'` vs `'high'` on user-facing quality assertions",
     ],
   },
   server_tool_fees: {
-    title: "Repeated Server-Side Web-Search Fees Without Application Caching",
+    title: "Server-Side Web-Search / Grounding Fee Pool (L2 — Freshness-Sensitive)",
     mechanism:
-      "Per-call server-side web search fees accumulate rapidly when repeated queries hit live search without local caching.",
+      "Live server web search incurs per-call fees; aggressively reducing or over-caching search can hurt freshness and factual accuracy.",
     actionSummary:
-      "Cache search results in KV/Redis and prefer local knowledge lookups when sufficient.",
+      "Cache strictly identical queries with domain-safe TTLs and verify factual accuracy via `trimto bench`.",
     steps: [
-      "Cache identical/normalized search queries in Redis/KV with a TTL",
-      "Disable server web search on workflows that only need internal docs or DB records",
+      "Deduplicate identical normalized queries in KV/Redis with short freshness-safe TTL",
+      "Verify citation and factual accuracy before disabling search on any workflow",
     ],
   },
-  uninstrumented_callsites: {
-    title: "LLM Callsites Missing Telemetry / `functionId` Cost Attribution",
+  duplicate_telemetry_events: {
+    title: "Duplicate Telemetry Events Deduplicated (Ledger Health)",
     mechanism:
-      "Callsites without structured telemetry or `functionId` create unattributed dark spend on vendor invoices.",
+      "Multiple telemetry rows carried the same `providerRequestId` (e.g. parent+child spans or totalUsage + step usage).",
     actionSummary:
-      "Wire quantitative usage telemetry (`functionId`, `modelId`, token buckets, `costUsd`) into every LLM callsite.",
+      "Deduplicate ingestion on `(providerRequestId, iterationIndex)` so billing reports stay accurate.",
+    steps: ["Fix exporter deduplication; this corrects reporting inflation rather than reducing vendor invoices"],
+  },
+  unknown_model_pricing: {
+    title: "Unlisted / Custom Model IDs Missing From Price Catalog (Ledger Health)",
+    mechanism:
+      "Models not matched in `prices.json` preserve reported totals without fabricating synthetic bucket weights or surcharges.",
+    actionSummary:
+      "Add custom gateway/contract model rates to `~/.config/trimto/prices.json`.",
+    steps: ["Configure exact unit rates in `~/.config/trimto/prices.json` for full bucket attribution"],
+  },
+  non_cash_subscription_usage: {
+    title: "Fixed-Quota Subscription Calls Excluded From Cash Savings (Ledger Health)",
+    mechanism:
+      "Calls billed under fixed-seat/subscription quotas have $0 marginal cash savings.",
+    actionSummary:
+      "Track subscription quota consumption separately from metered pay-as-you-go API spend.",
+    steps: ["Focus cash optimization on metered `payg` and overage traffic"],
+  },
+  uninstrumented_callsites: {
+    title: "LLM Callsites Missing Telemetry / `functionId` Attribution (Ledger Health)",
+    mechanism:
+      "Callsites without structured telemetry or `functionId` create dark spend that cannot be attributed to a feature.",
+    actionSummary:
+      "Wire lightweight quantitative telemetry (`functionId`, token buckets, `costUsd`) into every callsite.",
     steps: [
-      "Pass `telemetry: { functionId: '<feature.op>' }` (or your usage recorder) to every LLM callsite",
-      "Log quantitative token buckets (`input`, `cacheRead`, `cacheWrite`, `output`, `reasoning`) without storing raw PII prompts",
+      "Pass `telemetry: { functionId: '<feature.op>' }` on every callsite",
+      "Record numeric token/cost metrics without storing raw prompt PII",
     ],
   },
   telemetry_strips_cost_metadata: {
-    title: "Telemetry Config Strips Provider Cost & Cache Metadata",
+    title: "Telemetry `recordInputs/Outputs: false` Without Verified Numeric Usage (Ledger Health)",
     mechanism:
-      "Disabling `recordInputs` / `recordOutputs` in SDK telemetry can strip gateway `cost` and cache-creation metadata.",
+      "Check that privacy-safe prompt omission does not also drop numeric token or gateway cost metadata.",
     actionSummary:
-      "Keep SDK metadata propagation intact and strip raw prompt text inside your quantitative recorder.",
+      "Confirm numeric token buckets and `costUsd` populate in your trace sink while keeping prompts unlogged.",
     steps: [
-      "Leave `recordInputs` / `recordOutputs` at defaults so `providerMetadata` reaches your integration",
-      "Persist only numeric token/cost metrics in your usage sink",
+      "Verify `inputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `outputTokens`, and `costUsd` arrive intact",
     ],
   },
 };
 
 const ROOT_COPY_ZH: Record<string, RootCauseCopy> = {
-  volatile_prefix_cache_killer: {
-    title: "系统提示词头部混入动态变量导致 Prompt 缓存失效",
-    mechanism:
-      "Prompt 缓存要求前缀逐字节一致。把时间戳、UUID 或租户/用户 ID 插在系统提示词前部，会导致每次请求都无法命中缓存、按全价 Input 计费。",
-    actionSummary:
-      "把所有固定规则和 Schema 放在系统提示词最前面，将时间、租户 ID 等动态信息移到提示词末尾或用户消息中。",
-    steps: [
-      "将固定指令、角色规则和输出 Schema 原样置顶在 `system` / `instructions` 最前部",
-      "把每次请求变化的字段（日期、租户/店铺/用户 ID、实时状态）移到末尾或 `user` 消息中",
-      "上线后复查 `cache_read_input_tokens` 命中率（高频重复接口目标 ≥75%）",
-    ],
-  },
   missing_anthropic_cache_control: {
     title: "大段 Anthropic 静态提示词/工具未配置显式缓存断点",
     mechanism:
-      "Anthropic 模型需要显式标记 `cacheControl: { type: 'ephemeral' }` 才会缓存静态系统提示词和工具定义，缺省配置会导致每次全价计费。",
+      "Anthropic 模型需要显式标记 `cacheControl: { type: 'ephemeral' }` 才会缓存静态系统提示词和工具定义。",
     actionSummary:
       "在静态 system 块和最后一个工具定义上添加 `cacheControl: { type: 'ephemeral' }` 缓存断点。",
     steps: [
       "为静态系统提示词与工具列表加上 `providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } }`",
-      "确认静态前缀达到 Anthropic 最小缓存门槛（按模型为 1,024–4,096 Token）",
+      "确认静态前缀达到 Anthropic 最小缓存门槛（1,024–4,096 Token）",
+    ],
+  },
+  mid_run_cache_zeroing: {
+    title: "运行中缓存归零（Mid-run Cache Zeroing：<5 分钟内热缓存骤降）",
+    mechanism:
+      "同一次运行的相邻步骤间隔不足 5 分钟、模型与作用域未变，但前一步已有热缓存读取、下一步缓存读取骤降至 <20% 并触发高价重写。",
+    actionSummary:
+      "用厂商原生缓存诊断 API 定位首个分歧块，确保运行期间 system、工具定义和历史消息保持只追加不变。",
+    steps: [
+      "用 Anthropic `diagnostics.previous_message_id` 或 OpenAI `prompt_cache_options.comparison_response_id` 定位精确分歧位置",
+      "禁止在步骤钩子中重建 system 提示词、打乱工具顺序或改写已发历史消息",
+    ],
+  },
+  warm_5m_cache_miss: {
+    title: "同会话 <5 分钟热缓存大面积未命中（Warm <5m Miss）",
+    mechanism:
+      "同一会话且同一模型作用域内，相邻两次调用间隔不足 5 分钟，但仍丢失 >75% 本可复用的合格缓存前缀。",
+    actionSummary:
+      "固定跨轮前缀与工具定义序列化顺序及缓存路由键，消除非语义漂移。",
+    steps: [
+      "对两条 <5 分钟相邻请求跑原生缓存诊断，定位首字节漂移源",
+      "工具列表按确定性顺序排序，动态上下文一律置于静态缓存段之后",
     ],
   },
   cache_ttl_1h_overpay: {
-    title: "短生命周期/单轮调用误用 1 小时高价缓存写入 TTL",
+    title: "缓存写入 TTL 与真实跨请求复用间隔不匹配",
     mechanism:
-      "1 小时缓存写入单价是基础输入的 2.0×（5 分钟 TTL 仅 1.25×），在单轮或 5 分钟内结束的调用上开 1h TTL 会白付 37.5% 写入溢价。",
+      "按隔离后的 `(session, model, scope)` 真实时间戳模拟 5m / 1h / 关闭缓存，发现切换 TTL 可净降低缓存写入 + 读取总费。",
     actionSummary:
-      "将单轮与短时业务切回默认 5m TTL，仅在长停顿多轮交互会话上使用 1h TTL。",
+      "按时间线模拟结果将缓存 TTL 调整为更优档位（双向支持 1h→5m 或 5m→1h）。",
     steps: [
-      "对 5 分钟内跑完的任务将缓存 TTL 切回默认 5m",
-      "仅在用户思考间隔超过 5 分钟的多轮交互对话中保留 1h TTL",
+      "调整缓存断点 TTL 至时间线最优档位",
+      "通过 `trimto replay` 与上线后 `trimto compare` 核验净费用下降",
     ],
   },
-  cache_write_cost_dominance: {
-    title: "冷历史反复触发高价缓存写入（Cache Write 占账单主头）",
+  cache_write_never_reused: {
+    title: "缓存写入后在有效期内从未被复用",
     mechanism:
-      "缓存写入单价是缓存读取的 12.5×（1.25× vs 0.10× 输入单价）。即便静态前缀命中率高达 85%–90%，只要每次运行第 0 步因 5 分钟 TTL 过期或滑窗偏移重写 10k–40k 对话历史，缓存写入就会吃掉整张账单的一半以上。",
+      "前缀支付了 1.25×/2.0× 缓存写入溢价，但在 TTL 过期前没有任何后续读取命中。",
     actionSummary:
-      "将长对话历史压缩为精简滚动摘要、避免每轮滑动裁切头部消息，并对短步数冷启动请求评估是否减少无效缓存写入。",
+      "对一次性不重复的前缀移除缓存断点，避免白付写入溢价。",
     steps: [
-      "把旧轮次历史定期压缩为精简摘要，避免 5m TTL 过期后每次重放 15k–40k 冷历史按 1.25× 写入计费",
-      "避免每轮滑动裁掉最早消息导致前缀偏移，改为每隔固定里程碑成批归档",
-      "统计同一会话相邻运行间隔：5–60 分钟复访高的业务可针对性评估 1h TTL，超过 1 小时且平均仅 1–2 步的冷启动避免给动态历史加缓存断点",
+      "仅在存在多步或跨轮复用的工作流保留缓存断点，一次性调用关闭写入",
     ],
   },
-  sliding_window_prefix_bust: {
-    title: "每轮截断历史消息头部导致缓存前缀失效",
+  openai_cache_key_misconfig: {
+    title: "OpenAI `prompt_cache_key` 使用每请求随机值导致路由缓存失效",
     mechanism:
-      "每轮用 `slice(-N)` 或 `shift()` 丢掉最早消息会让整段前缀整体偏移，导致后续轮次完全无法命中缓存。",
+      "将 `prompt_cache_key` 设为 UUID、时间戳或 traceId 会破坏同前缀请求的缓存路由亲和性。",
     actionSummary:
-      "固定系统提示词与工具前缀，改为每隔 10–20 轮做阶段性摘要压缩，而非每轮切片。",
+      "将 `prompt_cache_key` 改为按静态前缀族稳定生成的固定键。",
     steps: [
-      "保持第一个缓存断点之前的系统提示词与工具定义完全不变",
-      "将每轮 `slice(-N)` 替换为按阶段触发的历史摘要压缩",
+      "用工作流/提示词版本哈希替换每次随机生成的 `prompt_cache_key`",
+      "上线后核对 `input_tokens_details.cached_tokens` 命中率提升",
     ],
   },
-  unbounded_agent_loop: {
-    title: "多步 Agent 循环缺少严格步数/预算上限导致上下文滚雪球",
+  pretty_json_prompt_bloat: {
+    title: "向模型传入缩进格式化的 `JSON.stringify(..., null, 2)` 冗余空白",
     mechanism:
-      "多步 Agent 每多跑一步就会重放整段历史上下文与工具输出，步数上限过高或缺失会让长尾异常调用按平方级放大成本。",
+      "缩进空格和换行不增加任何语义信息，去掉后解析出的 JSON 100% 等价。",
     actionSummary:
-      "收紧 `maxSteps` / `stopWhen` 到真实 p95 上界，叠加单次运行 Token/金额熔断，并把大范围探索隔离子任务化。",
+      "改为紧凑 `JSON.stringify(val)`，或在 `toModelOutput` 对均质数组采用可逆校验的 TOON/TSV。",
     steps: [
-      "将 `maxSteps` / `stopWhen` 收紧至业务真实 p95 上界（如 10–20 步），叠加累计 Token/金额硬熔断",
-      "同一工具连续重复调用且无状态推进时提前中止或降级",
-      "把大范围代码/数据检索下放给只读子代理，仅向主上下文返回精简摘要",
+      "移除进入提示词或工具输出中的 `JSON.stringify` 缩进参数",
+    ],
+  },
+  inner_tool_error_storm: {
+    title: "工具内部报错风暴（Inner Tool Error Storm）拖累多步循环空转",
+    mechanism:
+      "工具执行报错（`tool-error` / MCP `isError`）返回给模型后主调用状态仍为 `ok`，导致模型反复带错重试烧掉大量步骤成本。",
+    actionSummary:
+      "修复高频报错工具的参数/实现，保留首次报错供模型纠偏，对同参重复报错在 2 次后熔断。",
+    steps: [
+      "排查报错率最高工具的入参校验、权限或上游异常根因",
+      "首次报错返回清晰结构化纠偏提示；同一 `(toolName, argsHash)` 连续失败 ≥2 次直接熔断",
+    ],
+  },
+  no_progress_tool_loop: {
+    title: "无进展工具死循环（同工具同参同结果连续重复 ≥3 次）",
+    mechanism:
+      "单次运行中模型对同一工具传入完全相同参数并拿到完全相同结果超过 3 次，无任何任务状态推进。",
+    actionSummary:
+      "对单次运行内幂等只读工具做结果缓存并在无进展时触发终止守卫。",
+    steps: [
+      "按 `(runId, toolName, argsHash)` 缓存只读工具结果",
+      "在 `stopWhen` 中加入重复结果检测并引导模型收敛作答",
+    ],
+  },
+  exact_duplicate_request: {
+    title: "60 秒内完全重复请求造成重复计费",
+    mechanism:
+      "相同请求指纹与模型在 60 秒内被重复计费多次（常见于 Webhook 重投或并发重复触发）。",
+    actionSummary:
+      "在调用 LLM SDK 前增加幂等键或 in-flight singleflight 合并去重。",
+    steps: [
+      "按逻辑任务 ID / 请求指纹做并发合并（singleflight）或 KV 幂等锁",
+      "事件/Webhook 消费端先做幂等校验再触发生成",
+    ],
+  },
+  cancelled_stream_billing: {
+    title: "客户端断连后流式生成未中止继续计费",
+    mechanism:
+      "未透传 `AbortSignal` 导致用户取消或关闭页面后服务端仍持续生成并扣费。",
+    actionSummary:
+      "向交互式流式调用透传 `req.signal` / `AbortSignal`。",
+    steps: [
+      "为 `streamText` / 流式 SDK 调用传入 `abortSignal` / `signal`",
+    ],
+  },
+  provider_batch_eligible: {
+    title: "离线/异步任务走同步接口（符合厂商 Batch API 50% 无损折扣）",
+    mechanism:
+      "cron / worker / 离线批处理走同步标准接口，白白放弃厂商官方 50% Token 折扣。",
+    actionSummary:
+      "将单条独立请求提交至厂商 Batch API（24h 窗口立省 50%，零准确率风险）。",
+    steps: [
+      "切至 OpenAI / Anthropic / Gemini Batch API 异步通道",
+      "保持每条任务独立请求，不强行拼成单条大 Prompt",
+    ],
+  },
+  responses_background_discount: {
+    title: "OpenAI Responses 后台任务未配置 2h/8h 折扣完成窗口",
+    mechanism:
+      "支持型号的 `background: true` 离线任务配置 `completion_window` 为 `2h`（省 30%）或 `8h`（省 40%）可自动享折。",
+    actionSummary:
+      "在满足时效的离线后台任务上显式指定 `completion_window: '2h'` 或 `'8h'`。",
+    steps: [
+      "按业务 SLA 配置 `completion_window` 并补齐超时回退逻辑",
     ],
   },
   oversized_tool_output: {
-    title: "工具返回超大原始数据（≥12 KB）在后续步骤被反复重读",
+    title: "超大工具输出进入模型上下文（适合在 `toModelOutput` 做无损投影）",
     mechanism:
-      "工具返回的原始 JSON、HTML、数据库全行或大文件内容会留在对话历史里，在后续每一步调用中被重复计费读取。",
+      "经核实进入模型输入的大体积工具结果会在后续每一步循环中被重复写入与读取。",
     actionSummary:
-      "在工具出口做字段投影与 ~4 KB 截断分页，或通过 Code Mode / 沙箱脚本处理大结果只向模型返回摘要。",
+      "在 `toModelOutput` 边界做无损瘦身（紧凑 JSON、剔除 UI 专用死字段、MCP 双份去重、或可逆校验的 TOON/TSV），不要粗暴改写 `execute` 或盲目硬截断。",
     steps: [
-      "在 `toModelOutput` 或工具出口做字段裁剪，只保留模型决策必需字段",
-      "对原始文件、日志和 `JSON.stringify(...)` 超过 ~4 KB 的内容做截断并附带总数/分页提示",
-      "多表聚合或大文件分析改走 Code Mode / 沙箱脚本，避免原始数据进入 LLM 上下文",
+      "把转换严格放在 `toModelOutput`，保持 `execute` 与历史结构语义不变",
+      "剔除明确仅供 UI 的死字段、去重 MCP `content`/`structuredContent` 双份负载",
+      "对均质表格数据验证可逆 TOON/TSV（`Decode(Encode(X))===X`），并经 `trimto replay` + `trimto bench` 验收",
+    ],
+  },
+  volatile_prefix_cache_killer: {
+    title: "系统提示词头部混入动态变量导致 Prompt 缓存失效",
+    mechanism:
+      "Prompt 缓存要求前缀逐字节一致。把时间戳、UUID 或租户 ID 插在头部会使后续调用无法命中缓存。",
+    actionSummary:
+      "将固定指令和 Schema 置顶，动态变量移至末尾或 `user` 消息，并用 replay + bench 验真。",
+    steps: [
+      "将固定指令、角色规则和输出 Schema 原样置顶",
+      "把日期、租户/用户 ID 等动态字段移到末尾或 `user` 消息",
+      "用 `trimto replay` (prefixHash) 验缓存命中上升、用 `trimto bench` 验指令遵循度",
+    ],
+  },
+  dynamic_tool_masking: {
+    title: "`prepareStep` 动态增删工具列表破坏前缀缓存（应改用 Mask 模式）",
+    mechanism:
+      "每步动态修改工具定义数组会改变请求前缀，击穿已建好的 Prompt 缓存。",
+    actionSummary:
+      "保持工具定义列表固定有序，改用厂商支持的 `activeTools` / `allowed_tools` 做步骤级约束。",
+    steps: [
+      "固定并按确定性排序注册工具定义，在每步通过允许列表约束动作",
+      "服务端独立校验工具权限，绝不向未授权请求暴露敏感工具",
     ],
   },
   eager_tool_schema_bloat: {
-    title: "全量注入大量工具 Schema 且未启用按需延迟加载",
+    title: "全量注入大量含 0 调用工具的 Schema（可评估 MCP Tool Search / `defer_loading`）",
     mechanism:
-      "每次请求全量附带几十个工具的 JSON/Zod 定义会抬高每轮基线输入，而线上多数工具在该业务入口极少或从未被调用。",
+      "每次请求全量注入未使用的工具 JSON/Zod 定义会抬高每轮基线输入。",
     actionSummary:
-      "将低频工具改为延迟检索（`toolSearch` / `defer_loading`）或 Code Mode，并移除该入口 0 调用工具。",
+      "将低频工具迁至延迟加载（`defer_loading` / `toolSearch()`）并移除 0 调用工具，经 `trimto bench` 核验净轮次成本。",
     steps: [
-      "仅保留高频核心工具全量注入，其余工具标记延迟加载并通过 `find_tools` / `toolSearch()` 按需发现",
-      "从当前业务入口移除统计周期内 0 调用的冗余工具",
-      "精简保留工具里过长的 Zod `.describe()` 描述文案",
+      "仅高频核心与错误恢复工具保持全量注入，其余改为按需检索发现",
+      "移除统计周期内确认 0 调用的冗余工具",
+      "用 `trimto bench` 验证工具发现召回率及含搜索轮次后的净 CPP",
     ],
   },
   oversized_static_prompt: {
-    title: "静态系统提示词体积过大或存在重复段落",
+    title: "单体超大静态提示词/Skill 每轮全量加载",
     mechanism:
-      "超过 ~14 KB 或含重复段落的系统提示词会在每次调用产生固定输入开销。",
+      "把多套独立工作流说明书打包进一个常驻系统提示词会在每步产生额外固定输入。",
     actionSummary:
-      "清理重复段落并将低频流程拆分为按需 Skill，改造后通过 `trimto bench` 回归验收。",
+      "拆分为索引 + 按需渐进披露 Skill（核心安全规则保持常驻），经 `trimto bench` 回归验收。",
     steps: [
-      "先对照总账单看占比（若不到 1% 暂不必折腾）",
-      "把低频分支流程迁到按需加载的 Skill 或知识库检索中",
-      "用 `trimto bench` 在常规样本和边界样本上验证规则遵循度无下降",
-    ],
-  },
-  flagship_model_overprovisioning: {
-    title: "高频任务主力路由最贵旗舰模型（可评估分级降档）",
-    mechanism:
-      "将高频或边界清晰的常规任务主力打到最贵旗舰模型会多付 2×–15× 单价；但降档前必须用真实回放样本实测，防止弱模型返工更贵。",
-    actionSummary:
-      "用真实业务回放样本运行 `trimto bench` 对比当前旗舰模型与中/轻档模型，确认零核心回归后再切默认路由。",
-    steps: [
-      "整理 10–30 条含核心边界用例的真实脱敏样本写入 `.trimto/cases.jsonl`",
-      "运行 `trimto bench` 对比通过率、p50 延迟与「单次通过成本（Cost / Pass）」",
-      "仅在结论为 `IMPROVED` 且核心用例 0 退化时再切换线上默认模型",
-    ],
-  },
-  excessive_reasoning_budget: {
-    title: "常规或多步工具衔接轮次开启过高思考预算（Reasoning）",
-    mechanism:
-      "高档思考预算会在每一轮（含简单工具调用衔接步骤）按高价 Output 单价产生大量隐藏思考 Token。",
-    actionSummary:
-      "通过 `trimto bench` 对比将思考预算降到 `medium` 或 `low` 后的通过率与成本。",
-    steps: [
-      "用 `trimto bench` 对同一组真实样本对比 `reasoning: 'medium'` / `'low'` 与 `'high'`",
-      "仅在复杂规划或架构推理节点保留高档思考预算，常规工具衔接轮次降档",
+      "先对照总账单占比判断是否值得改造（高缓存静态提示词往往占比 <1%）",
+      "把独立分支流程拆为按需加载的 Skill",
+      "用 `trimto bench` 验证边界规则遵循度与净 CPP",
     ],
   },
   retry_amplification: {
-    title: "嵌套重试循环与报错风暴放大无效调用成本",
+    title: "终止错误重复提交与多层重试叠加放大无效费用",
     mechanism:
-      "在 SDK 自带 `maxRetries` 外再套手写 `for` 重试，或对 Schema 失败/内容拦截等确定性错误盲目重试，会成倍放大无效消耗。",
+      "对 4xx/Schema/内容拦截等确定性错误原样重发，或在 SDK `maxRetries` 外叠套手写循环，会成倍放大无效支出（已与输出截断隔离去重）。",
     actionSummary:
-      "统一收敛到单层重试机制，对 Schema 校验失败和内容拦截等非瞬态错误立即快速失败。",
+      "统一收敛到单层重试，对非瞬态确定性错误立即快速失败。",
     steps: [
-      "去掉外层手写 `for` 重试（交给 SDK `maxRetries` 处理 429/5xx），或在自定义循环内显式设 `maxRetries: 0`",
-      "区分瞬态网络错误与确定性 Schema/内容拦截错误，后者立即中止避免原样重发",
+      "去掉外层手写重试循环（或在自定义循环内设 `maxRetries: 0`）",
+      "对 4xx / Schema / 内容拦截错误立即中止，不再原样重发",
     ],
   },
   unbatched_loop_llm_calls: {
     title: "循环内逐条调用 LLM 未做分块合批",
     mechanism:
-      "在循环中逐条调模型会把系统提示词和请求开销重复支付 N 次，而分块合批可显著摊薄固定前缀成本。",
+      "在循环中逐条调模型会把系统提示词重复支付 N 次。",
     actionSummary:
-      "按字符/条数上限（每批 5–20 条或 ≤8 KB）合批请求，并通过 `trimto bench` 验证逐条准确率不降。",
+      "离线任务优先走厂商 Batch API（L0-38 零精度风险）；交互任务用 `trimto bench` 验证有界合批。",
     steps: [
-      "按字符/条数上界分块合批（如每批 ≤8 KB），要求模型返回带 `id` 的结果数组",
-      "能用正则或本地查表确定的条目在调模型前先过滤",
-      "用 `trimto bench` 验证合批后的逐条准确率没有因注意力稀释而下滑",
+      "离线批处理优先使用 Provider Batch API（半价且独立推理）",
+      "交互式循环在 `trimto bench` 实测 5–20 条有界合批的逐条召回率",
     ],
   },
   output_length_truncation: {
-    title: "输出触发 `length_limit` 截断导致整次生成作废",
+    title: "输出触发 `length_limit` 截断（需重构分块或结构化生成管线）",
     mechanism:
-      "生成到一半撞上 `max_tokens` 上限会导致 JSON 截断无法解析，往往引发整轮高价重试。",
+      "生成到一半撞上输出上限会导致结果不可用或触发整轮重跑（已与重试风暴严格隔离不双算）。",
     actionSummary:
-      "精简输出格式要求、剔除冗余解释文字，并对超长输入分块以保证输出完整落盘。",
+      "对超大输入分块并采用原生结构化输出，严禁盲目压低合理 `max_output_tokens`。",
     steps: [
-      "明确要求仅输出紧凑 JSON 不附带解释，并校准 `maxOutputTokens` 上限",
-      "对超大输入做分块拆单，避免单次输出逼近模型上限",
+      "排查隐藏思考 Token 是否挤占了 `max_output_tokens` 可见输出空间",
+      "拆单分块并改用原生结构化输出（`text.format` / `output_config.format`）",
     ],
   },
   long_context_pricing_cliff: {
-    title: "请求跨过长上下文价格断崖（>200k / >272k 触发 2× 费率）",
+    title: "请求跨过经核实的长上下文价格断崖",
     mechanism:
-      "跨过厂商长上下文阈值（Anthropic/Gemini 200k，OpenAI 272k）后整段输入按 2× 单价计费。",
+      "跨过该模型官方价格断崖（仅针对真实存在 200k/272k 阶梯加价的型号，不对 4.6 平价 1M 或未知模型误报）会使整段输入按 2× 计费。",
     actionSummary:
-      "在输入接近 160k–180k Token 前主动触发压缩或检索裁剪，避免跨入 2× 断崖档。",
+      "优先用 L0 `toModelOutput` 无损瘦身或检索裁剪留在断崖线内，任何压缩策略须经 `trimto replay` + `trimto bench` 验证。",
     steps: [
-      "在应用层设置 160k–180k Token 的自动压缩或上下文裁剪阈值",
-      "将整篇文档硬塞替换为按需片段检索",
+      "先通过 L0 无损 `toModelOutput` 投影缩减大工具输出",
+      "用 `trimto replay` 确认前置窗口裁剪不击穿热缓存，再用 `trimto bench` 验质量",
     ],
   },
   priority_tier_surcharge: {
-    title: "非实时任务使用高价优先通道（Priority +50%）",
+    title: "高价优先通道溢价（Priority +50%）",
     mechanism:
-      "优先通道加收 50% 溢价，而离线批处理/后台任务可走标准通道或异步 Batch API（立省 50%）。",
+      "优先通道加收 50% 溢价，离线/异步任务迁至标准或 Batch 通道可无损消除溢价。",
     actionSummary:
-      "将后台与离线任务迁出优先通道，改为标准通道或异步 Batch API。",
+      "将非实时任务迁出优先通道，改为标准通道或异步 Batch / 后台折扣窗口。",
     steps: [
-      "仅在用户前台交互低延迟 SLA 场景使用 `priority` 通道",
-      "夜间汇总、批量打标等离线作业迁移至厂商 Batch API 直接半价",
+      "仅前台交互 SLA 保留 Priority 通道",
+      "离线任务迁至 Batch API（50% 折）或 Responses 2h/8h 窗口",
+    ],
+  },
+  cache_write_cost_dominance: {
+    title: "冷历史缓存写入支出池（L2 — 须双门禁 Replay + Bench 实测）",
+    mechanism:
+      "缓存写入单价是缓存读取的 12.5×。冷历史重写构成可观的可优化支出池，但热窗内滚动摘要往往会击穿缓存导致费用反升。",
+    actionSummary:
+      "先修完 L0 缓存 Bug，再通过 `trimto replay` + `trimto bench` 对比冷边界窗口裁剪与结构化压缩。",
+    steps: [
+      "先排查并修复 L0-14 / L0-15 / L0-16 无损缓存问题",
+      "用 `trimto replay`（$0）实测确认日均费用净下降且不引发热窗击穿",
+      "用 `trimto bench` 确认核心多轮记忆用例 0 退化后再灰度上线",
+    ],
+  },
+  sliding_window_prefix_bust: {
+    title: "每轮截断历史消息头部（L2 — 记忆与热缓存双风险）",
+    mechanism:
+      "每轮用 `slice(-N)` 裁掉旧消息既会丢前文约束，又会在热窗内打碎缓存前缀。",
+    actionSummary:
+      "改为冷边界（TTL 过期后）再触发裁剪，并经 `trimto replay` + `trimto bench` 验证。",
+    steps: [
+      "固定系统提示词与工具前缀，避免在热缓存窗口内切片",
+      "用 `trimto bench` 验证跨轮约束记忆不退化",
+    ],
+  },
+  unbounded_agent_loop: {
+    title: "高步数多步运行 / 步数上限支出池（L2 — 影响复杂任务完成率）",
+    mechanism:
+      "多步循环每步重放历史上下文，但正常完成的长步数复杂任务并不是浪费。",
+    actionSummary:
+      "先解决 L0 工具报错风暴，优先考虑子代理上下文隔离，下调步数上限前须用 `trimto bench` 验完成率。",
+    steps: [
+      "先修复 L0-33 工具报错风暴与 L0-34 无进展循环",
+      "优先用只读子代理隔离大范围探索，避免误杀健康复杂任务",
+      "调整 `maxSteps` 前须用 `trimto bench` 核验复杂任务完成率",
+    ],
+  },
+  flagship_model_overprovisioning: {
+    title: "旗舰模型支出池（L2 — 涉及能力与答案质量风险）",
+    mechanism:
+      "按量付费的旗舰模型流量属于可优化支出池；能否真省钱取决于降档后核心质量是否持平且单次成功任务成本（CPP）净降。",
+    actionSummary:
+      "用真实脱敏样本跑配对 `trimto bench`（带核心用例一票否决），通过后再考虑切换路由。",
+    steps: [
+      "整理 10–30 条含核心边界用例的真实样本写入 `.trimto/cases.jsonl`",
+      "运行配对 `trimto bench` 核对通过率、延迟与单次成功任务成本（CPP）",
+      "仅在结论为 `IMPROVED` 且核心用例 0 退化时上线",
+    ],
+  },
+  excessive_reasoning_budget: {
+    title: "推理/思考 Token 支出池（L2 — 涉及推理深度与边界准确性风险）",
+    mechanism:
+      "隐藏思考 Token 按高价 Output 计费；调低预算可能省钱，但也可能引发规划不足或工具失败返工。",
+    actionSummary:
+      "通过配对 `trimto bench` 实测降低推理档位后的全任务 CPP 与边界准确率。",
+    steps: [
+      "在真实任务上配对对比 `medium` / `low` 与当前档位",
+      "复杂规划节点保留高档预算，仅调整实测无退化的常规轮次",
+    ],
+  },
+  verbosity_reduction: {
+    title: "高输出详尽度（Verbosity）支出池（L2 — 影响回答信息量）",
+    mechanism:
+      "高档 `verbosity` 增加输出 Token，但下调可能削减用户需要的解释、例证与细节。",
+    actionSummary:
+      "与原生结构化输出分开评估，经 `trimto bench` 验证信息完整性后再调整。",
+    steps: [
+      "在面向用户的质量断言上对比 `medium` 与 `high` 详尽度",
     ],
   },
   server_tool_fees: {
-    title: "高频重复触发服务端联网搜索产生附加调用费",
+    title: "服务端联网搜索费用池（L2 — 影响时效性与事实准确度）",
     mechanism:
-      "相同或高度相似查询反复触发服务端联网搜索，会持续累积按次计费的工具附加费。",
+      "联网搜索按次计费；过度缓存或削减搜索会降低时效性与事实来源完整度。",
     actionSummary:
-      "在应用层（Redis/KV）对搜索结果做 TTL 缓存，能查本地知识库的问题优先本地命中。",
+      "对完全一致的归一化查询加短时效 KV 缓存，并经 `trimto bench` 验证事实准确度。",
     steps: [
-      "对归一化后的高频搜索词在 Redis/KV 层做 TTL 结果缓存",
-      "仅需内部文档或数据库数据的业务关闭服务端联网搜索开关",
+      "在 Redis/KV 层按业务可接受新鲜度 TTL 去重完全相同搜索词",
+      "核验事实准确率与来源引用完整后再决定是否关闭搜索",
     ],
   },
-  uninstrumented_callsites: {
-    title: "部分 LLM 调用点缺少遥测与 `functionId` 归因（黑盒费用）",
+  duplicate_telemetry_events: {
+    title: "已去重重复遥测事件（账本健康）",
     mechanism:
-      "代码中部分调用点未接入统一 usage 埋点或未标记 `functionId`，导致账单出现无法归属到业务功能的黑盒花费。",
+      "日志中存在相同 `providerRequestId` 重复上报（如父子 Span 或总量与分步重复入库）。",
     actionSummary:
-      "为所有 LLM 调用点统一补齐 `functionId` 与定量 Token/Cost 埋点（不存用户原文）。",
+      "在采集链路按 `(providerRequestId, iterationIndex)` 去重，防止账单虚高。",
+    steps: ["修正遥测去重逻辑（属账本纠错，不计入生产省钱）"],
+  },
+  unknown_model_pricing: {
+    title: "存在未收录价目表的自定义/未知模型（账本健康）",
+    mechanism:
+      "价目表未精确命中的模型保留原始账单总额，不再捏造合成断崖附加费或分桶权重。",
+    actionSummary:
+      "在 `~/.config/trimto/prices.json` 补充自定义网关/合同模型单价。",
+    steps: ["补充 `~/.config/trimto/prices.json` 以获得精确分桶归因"],
+  },
+  non_cash_subscription_usage: {
+    title: "固定套餐/订阅额度调用已从现金省钱中剔除（账本健康）",
+    mechanism:
+      "固定订阅额度内调用的边际现金节省为 $0，不混入按量 API 现金优化池。",
+    actionSummary:
+      "区分订阅额度消耗与按量付费（payg）/超额账单，现金降本聚焦后者。",
+    steps: ["按量付费流量继续参与成本优化计算"],
+  },
+  uninstrumented_callsites: {
+    title: "部分 LLM 调用点缺少遥测与 `functionId` 归因（账本健康）",
+    mechanism:
+      "未接入定量埋点或缺少 `functionId` 的调用点会形成无法归属到业务模块的黑盒花费。",
+    actionSummary:
+      "为所有 LLM 调用点补齐定量 Token/Cost 埋点与 `functionId`（不落库原文）。",
     steps: [
-      "为每个未埋点调用补上 `telemetry: { functionId: '<模块.动作>' }` 或统一 usage 记录器",
-      "落库定量字段（`input` / `cacheRead` / `cacheWrite` / `output` / `reasoning` / `costUsd`），不存敏感原文",
+      "为每个调用点传入 `telemetry: { functionId: '<模块.动作>' }`",
+      "仅记录数值 Token 桶与 `costUsd`，避免记录敏感原文",
     ],
   },
   telemetry_strips_cost_metadata: {
-    title: "遥测配置关闭输入/输出记录导致网关成本元数据丢失",
+    title: "遥测关闭输入/输出记录且未核实数值 usage 完整性（账本健康）",
     mechanism:
-      "在 SDK 遥测中直接设 `recordInputs/recordOutputs: false` 可能顺带裁掉 `providerMetadata` 中的网关成本与缓存写入明细。",
+      "需确认隐私脱敏配置未顺带丢弃数值 Token 或网关成本元数据。",
     actionSummary:
-      "保持 SDK 元数据透传完整，在定量 usage 落库前过滤掉原文内容即可。",
+      "核对数值 Token 与 `costUsd` 正常落库，保留原文脱敏配置即可。",
     steps: [
-      "保持 SDK `recordInputs` / `recordOutputs` 默认值，确保 `providerMetadata` 正常透传",
-      "在自定义 usage recorder 落库前仅提取数值指标，丢弃消息正文",
+      "确认 `inputTokens` / `cacheReadTokens` / `cacheWriteTokens` / `outputTokens` / `costUsd` 完整上报",
     ],
   },
 };
@@ -576,10 +941,33 @@ export function getRootCauseCopy(rootKey: string, lang: ReportLang, fallbackTitl
     table[rootKey] ?? {
       title: fallbackTitle,
       mechanism: fallbackTitle,
-      actionSummary: lang === "zh" ? "按证据定位代码热点并优化。" : "Inspect code hotspot and apply targeted fix.",
+      actionSummary: lang === "zh" ? "按证据定位代码热点并验证优化效果。" : "Inspect code hotspot and verify targeted fix.",
       steps: [],
     }
   );
+}
+
+export function uxLevelBadgeText(ux: UxSafetyLevel, lang: ReportLang): string {
+  const zh = lang === "zh";
+  if (ux === "L0") return zh ? "L0 · 零体验风险" : "L0 · ZERO UX RISK";
+  if (ux === "L1") return zh ? "L1 · 架构待验" : "L1 · ARCH VERIFY";
+  return zh ? "L2 · 质量敏感" : "L2 · QUALITY RISK";
+}
+
+export function evidenceBadgeText(ev: EconomicEvidenceKind, lang: ReportLang): string {
+  const zh = lang === "zh";
+  switch (ev) {
+    case "E":
+      return zh ? "确定性反事实 (E)" : "Exact (E)";
+    case "S":
+      return zh ? "时间线模拟 (S)" : "Timeline Sim (S)";
+    case "B":
+      return zh ? "配对实测 (B)" : "Bench Verified (B)";
+    case "A":
+      return zh ? "支出池待验 (A)" : "Spend Pool (A)";
+    case "L":
+      return zh ? "账本健康 (L)" : "Ledger Health";
+  }
 }
 
 export function localizeFindingTitle(f: Finding, lang: ReportLang): string {
@@ -598,32 +986,26 @@ export function localizeFindingTitle(f: Finding, lang: ReportLang): string {
   if ((m = /^Anthropic callsite \(~([\d,]+) prompt tok, (\d+) tool\(s\)\) omits explicit `cacheControl`$/.exec(t))) {
     return `Anthropic 调用点（~${m[1]} 提示词 Token，${m[2]} 个工具）未配置 \`cacheControl\``;
   }
-  if ((m = /^(\d+) short-lived run\(s\) paid 1h cache-write TTL \(2\.0×\) instead of 5m TTL \(1\.25×\)$/.exec(t))) {
-    return `${m[1]} 次短时调用按 1h 缓存写入（2.0×）计费而非 5m（1.25×）`;
+  if ((m = /^Mid-run cache zeroing on ([\d,]+) step\(s\) dropped warm cache reads <20% within <5m$/.exec(t))) {
+    return `运行中缓存归零：${m[1]} 个步骤在 <5 分钟内热缓存读取骤降至 <20%`;
   }
-  if ((m = /^Cache writes consume ([\d.]+)% of spend \((\d+)% on step-0 cold history, avg ([\d.]+)k tok\/run across ([\d,]+) runs, avg ([\d.]+) steps\/run\)$/.exec(t))) {
-    return `缓存写入占该模块花费 ${m[1]}%（其中 ${m[2]}% 来自第 0 步冷历史重写，${m[4]} 次运行平均每次写 ${m[3]}k Token、均长 ${m[5]} 步）`;
+  if ((m = /^([\d.]+)% \((\d+)\/(\d+)\) of warm <5m cross-run calls missed eligible prefix cache$/.exec(t))) {
+    return `同会话 <5 分钟跨轮调用中 ${m[1]}%（${m[2]}/${m[3]}）未命中合格前缀缓存`;
   }
-  if ((m = /^([\d,]+) mid-run tool output spike\(s\) \(≥4k tok\/step across ([\d,]+) runs\) written & re-read downstream$/.exec(t))) {
-    return `${m[1]} 次工具单步大输出（≥4k Token/步，涉及 ${m[2]} 次运行）被写入并在后续步骤反复重读`;
+  if ((m = /^Inner tool error storm: ([\d,]+)\/([\d,]+) tool calls failed \((.+?) at ([\d.]+)% error rate\)$/.exec(t))) {
+    return `工具内部报错风暴：${m[1]}/${m[2]} 次工具调用失败（\`${m[3]}\` 失败率 ${m[4]}%）`;
   }
-  if ((m = /^(\d+) multi-step run\(s\) grew ≥4× or exceeded 12 steps \(compounding context replay\)$/.exec(t))) {
-    return `${m[1]} 次多步运行超过 12 步或上下文膨胀 ≥4×`;
+  if ((m = /^(\d+) exact duplicate billed request\(s\) sent with identical fingerprint within 60s$/.exec(t))) {
+    return `60 秒内发现 ${m[1]} 次相同指纹的完全重复计费请求`;
   }
-  if ((m = /^High agent step cap \((\d+) steps\) without per-run token\/USD budget stop$/.exec(t))) {
-    return `Agent 步数上限偏高（${m[1]} 步）且缺少单次运行金额/Token 熔断`;
+  if ((m = /^Cache writes consume ([\d.]+)% of spend \((\d+)% on step-0 cold history, avg ([\d.]+)k tok\/run across ([\d,]+) runs\)$/.exec(t))) {
+    return `缓存写入占该模块花费 ${m[1]}%（其中 ${m[2]}% 来自第 0 步冷历史重写，${m[4]} 次运行均写 ${m[3]}k Token）`;
   }
-  if (/^Multi-step tool callsite omits an explicit step limit/.test(t)) {
-    return "多步工具调用点未设置显式步数上限（`maxSteps` / `stopWhen`）";
+  if ((m = /^([\d,]+) large mid-run input jump\(s\) \(≥4k tok\/step across ([\d,]+) runs\) re-read downstream$/.exec(t))) {
+    return `${m[1]} 次运行中输入跃升（≥4k Token/步，涉及 ${m[2]} 次运行）在后续步骤反复重读`;
   }
-  if ((m = /^(\d+) oversized tool payload\(s\) \(≥12 KB\) re-read across downstream agent steps$/.exec(t))) {
-    return `${m[1]} 次超大工具输出（≥12 KB）在后续步骤被反复重读`;
-  }
-  if (/^Raw `JSON\.stringify\(\.\.\.\)` payload passed into prompt/.test(t)) {
-    return "将未截断/未投影的原始 `JSON.stringify(...)` 直接塞入提示词";
-  }
-  if ((m = /^(\d+) tool handler\(s\) return raw unbounded HTTP\/file\/SQL payloads without truncation$/.exec(t))) {
-    return `${m[1]} 个工具处理器直接返回未截断的原始 HTTP/文件/SQL 数据`;
+  if ((m = /^(\d+) multi-step run\(s\) exceeded 12 steps or 4× growth \((\d+)% finished cleanly — review step\/subagent budget\)$/.exec(t))) {
+    return `${m[1]} 次多步运行超过 12 步或 4× 增长（其中 ${m[2]}% 正常收尾 — 请审慎评估步数/子代理隔离）`;
   }
   if ((m = /^(\d+)\/(\d+) eagerly bound tools had 0 calls \(no deferred tool search\)$/.exec(t))) {
     return `全量绑定的 ${m[2]} 个工具中有 ${m[1]} 个为 0 调用（未开启延迟加载）`;
@@ -631,29 +1013,23 @@ export function localizeFindingTitle(f: Finding, lang: ReportLang): string {
   if ((m = /^(\d+) tools eagerly bound on every request without deferred loading \/ tool search$/.exec(t))) {
     return `每次请求全量注入 ${m[1]} 个工具定义（未启用延迟加载 / Tool Search）`;
   }
-  if ((m = /^(\d+)% of calls \((\d+)\) ran on flagship `([^`]+)` \(median (\d+) out-tok\)$/.exec(t))) {
-    return `${m[1]}% 的调用（${m[2]} 次）跑在旗舰模型 \`${m[3]}\`（中位输出 ${m[4]} Token）`;
+  if ((m = /^(\d+)% of pay-as-you-go calls \((\d+)\) ran on flagship `([^`]+)` \(median (\d+) out-tok\)$/.exec(t))) {
+    return `${m[1]}% 的按量调用（${m[2]} 次）跑在旗舰模型 \`${m[3]}\`（中位输出 ${m[4]} Token）`;
   }
   if ((m = /^Flagship model `([^`]+)` hardcoded on scoped task \(`([^`]+)`\)$/.exec(t))) {
     return `边界清晰任务 \`${m[2]}\` 硬编码使用旗舰模型 \`${m[1]}\``;
   }
-  if ((m = /^Reasoning tokens are ([\d.]+)× visible output \((\d+)% of output spend\)$/.exec(t))) {
+  if ((m = /^Reasoning\/thinking tokens are ([\d.]+)× visible output \((\d+)% of output spend\)$/.exec(t))) {
     return `思考 Token 为可见输出的 ${m[1]}×（占输出花费 ${m[2]}%）`;
   }
-  if ((m = /^High reasoning effort \(`([^`]+)`\) enabled on every turn(.*)$/.exec(t))) {
-    return `每轮均开启高档思考预算（\`${m[1]}\`${m[2] ? "，且位于多步工具循环内" : ""}）`;
+  if ((m = /^(\d+) model\(s\) not matched in price catalog \((.+)\) — no synthetic surcharges fabricated$/.exec(t))) {
+    return `${m[1]} 个模型未匹配价目表（${m[2]}）— 保留真实账单总额且不捏造合成附加费`;
   }
-  if ((m = /^(\d+) failed\/retried calls \(([\d.]+)% error rate\) burning wasted tokens$/.exec(t))) {
-    return `${m[1]} 次失败/重试调用（错误率 ${m[2]}%）产生无效消耗`;
+  if ((m = /^Deduplicated (\d+) duplicate telemetry row\(s\) sharing identical `providerRequestId` \(prevented ledger inflation\)$/.exec(t))) {
+    return `已去重 ${m[1]} 条重复上报的 \`providerRequestId\` 遥测记录（防止账单虚高）`;
   }
-  if ((m = /^Manual retry loop stacked on SDK `maxRetries: ([^`]+)` multiplies worst-case calls$/.exec(t))) {
-    return `外层手写重试循环叠加 SDK \`maxRetries: ${m[1]}\`，极端情况成倍重试`;
-  }
-  if ((m = /^LLM call \(`([^`]+)`\) invoked per-item inside a loop without chunk\/batch grouping$/.exec(t))) {
-    return `在循环内逐条调用 \`${m[1]}\` 而未做分块合批`;
-  }
-  if ((m = /^(\d+) call\(s\) crossed the long-context pricing cliff/.exec(t))) {
-    return `${m[1]} 次调用跨过长上下文价格断崖（>200k/>272k，触发 2× 费率）`;
+  if ((m = /^([\d,]+) fixed-quota subscription call\(s\) excluded from marginal cash savings$/.exec(t))) {
+    return `已从现金省钱池剔除 ${m[1]} 次固定订阅额度调用（边际现金节省为 $0）`;
   }
   if ((m = /^(\d+)\/(\d+) LLM callsite\(s\) omit telemetry \/ `functionId` attribution \(dark spend\)$/.exec(t))) {
     return `${m[1]}/${m[2]} 个 LLM 调用点未接入遥测或 \`functionId\` 归因`;
@@ -673,6 +1049,8 @@ export function splitEvidenceRef(raw: string): { ref: string; detail: string } {
   return { ref: s, detail: "" };
 }
 
+const UX_RANK: Record<UxSafetyLevel, number> = { L0: 0, L1: 1, L2: 2 };
+const EV_RANK: Record<EconomicEvidenceKind, number> = { E: 0, B: 1, S: 2, A: 3, L: 4 };
 const SEV_RANK: Record<Finding["severity"], number> = { high: 3, medium: 2, low: 1 };
 
 export function groupFindingsByRootCause(
@@ -685,8 +1063,9 @@ export function groupFindingsByRootCause(
   minorDirect: GroupedRootCause[];
   benchGroups: GroupedRootCause[];
 } {
+  const optimizationOnly = findings.filter((f) => !f.isLedgerHealth);
   const byRoot = new Map<string, Finding[]>();
-  for (const f of findings) {
+  for (const f of optimizationOnly) {
     const key = f.rootKey;
     const list = byRoot.get(key) ?? [];
     list.push(f);
@@ -696,35 +1075,51 @@ export function groupFindingsByRootCause(
   const rawGroups: Omit<GroupedRootCause, "refNum">[] = [];
   for (const [, items] of byRoot) {
     const first = items[0];
-    const track: "direct" | "bench" = items.some((i) => i.estimatedSavings.requiresBenchVerification)
-      ? "bench"
-      : "direct";
-    const copy = getRootCauseCopy(first.rootKey, lang, first.title);
-    const features = Array.from(new Set(items.map((i) => i.featureKey)));
-
+    // Safest UX level in group determines priority (if all L2 -> L2; if any L0 -> L0)
+    let bestUx: UxSafetyLevel = "L2";
+    let bestEv: EconomicEvidenceKind = "L";
+    let bestSev: Finding["severity"] = "low";
+    let anyRequiresBench = false;
     let hasSpend = false;
     let spendSum = 0;
     let hasSav = false;
     let savLo = 0;
     let savHi = 0;
-    let bestSev: Finding["severity"] = "low";
+    const ruleIdSet = new Set<string>();
+    const riskSet = new Set<string>();
 
     for (const f of items) {
-      if (f.currentSpendMicroUsd.kind === "known") {
+      const ux = uxLevelOf(f);
+      const ev = evidenceOf(f);
+      if (UX_RANK[ux] < UX_RANK[bestUx]) bestUx = ux;
+      if (EV_RANK[ev] < EV_RANK[bestEv]) bestEv = ev;
+      if (SEV_RANK[f.severity] > SEV_RANK[bestSev]) bestSev = f.severity;
+      if (f.estimatedSavings.requiresBenchVerification) anyRequiresBench = true;
+      if (f.ruleId) ruleIdSet.add(f.ruleId);
+      for (const r of f.qualityRisks ?? []) riskSet.add(r);
+
+      const spendVal = f.addressableSpendMicroUsd ?? f.currentSpendMicroUsd;
+      if (spendVal.kind === "known") {
         hasSpend = true;
-        spendSum += f.currentSpendMicroUsd.value;
+        spendSum += spendVal.value;
       }
       if (f.estimatedSavings.microUsdRange.kind === "known") {
         hasSav = true;
         savLo += f.estimatedSavings.microUsdRange.value[0];
         savHi += f.estimatedSavings.microUsdRange.value[1];
       }
-      if (SEV_RANK[f.severity] > SEV_RANK[bestSev]) bestSev = f.severity;
     }
 
-    const verifyMeta = getVerificationMeta(first.rootKey, lang);
+    const track: "direct" | "bench" = anyRequiresBench || bestUx !== "L0" ? "bench" : "direct";
+    const copy = getRootCauseCopy(first.rootKey, lang, first.title);
+    const features = Array.from(new Set(items.map((i) => i.featureKey)));
+    const verifyMeta = getVerificationMeta(first.rootKey, lang, bestUx, anyRequiresBench);
+
     rawGroups.push({
       rootKey: first.rootKey,
+      uxLevel: bestUx,
+      economicEvidence: bestEv,
+      ruleIds: Array.from(ruleIdSet).sort(),
       track,
       verificationGate: verifyMeta.gate,
       verifyNote: verifyMeta.note,
@@ -732,6 +1127,7 @@ export function groupFindingsByRootCause(
       mechanism: copy.mechanism,
       actionSummary: copy.actionSummary,
       steps: copy.steps,
+      qualityRisks: Array.from(riskSet),
       severity: bestSev,
       features,
       totalSpendMicroUsd: hasSpend ? spendSum : null,
@@ -740,7 +1136,12 @@ export function groupFindingsByRootCause(
     });
   }
 
+  // Strict Lexicographical Sort: UX Level (L0 -> L1 -> L2) -> Evidence (E -> B -> S -> A) -> Savings -> Spend Pool -> Severity
   const sortFn = (a: Omit<GroupedRootCause, "refNum">, b: Omit<GroupedRootCause, "refNum">) => {
+    if (UX_RANK[a.uxLevel] !== UX_RANK[b.uxLevel]) return UX_RANK[a.uxLevel] - UX_RANK[b.uxLevel];
+    if (EV_RANK[a.economicEvidence] !== EV_RANK[b.economicEvidence]) {
+      return EV_RANK[a.economicEvidence] - EV_RANK[b.economicEvidence];
+    }
     const sa = a.savingsRangeMicroUsd ? a.savingsRangeMicroUsd[1] : 0;
     const sb = b.savingsRangeMicroUsd ? b.savingsRangeMicroUsd[1] : 0;
     if (sb !== sa) return sb - sa;
@@ -748,9 +1149,6 @@ export function groupFindingsByRootCause(
     const pb = b.totalSpendMicroUsd ?? 0;
     if (pb !== pa) return pb - pa;
     if (SEV_RANK[b.severity] !== SEV_RANK[a.severity]) return SEV_RANK[b.severity] - SEV_RANK[a.severity];
-    if (a.verificationGate !== b.verificationGate) {
-      return a.verificationGate === "replay_required" ? -1 : 1;
-    }
     return a.rootKey.localeCompare(b.rootKey);
   };
 
@@ -761,6 +1159,7 @@ export function groupFindingsByRootCause(
   for (const g of sortedAll) {
     const maxSav = g.savingsRangeMicroUsd ? g.savingsRangeMicroUsd[1] : 0;
     const isMinor =
+      g.uxLevel !== "L0" &&
       totalSpendMicroUsd > 0 &&
       g.totalSpendMicroUsd !== null &&
       g.totalSpendMicroUsd < 15_000_000 &&

@@ -16,10 +16,12 @@ import type {
 import {
   type GroupedRootCause,
   type ReportLang,
+  evidenceBadgeText,
   getRootCauseCopy,
   groupFindingsByRootCause,
   localizeFindingTitle,
   splitEvidenceRef,
+  uxLevelBadgeText,
 } from "./explain.js";
 import {
   type RankedCandidate,
@@ -179,6 +181,7 @@ function buildCostBuckets(overall: BucketBreakdown, lang: ReportLang): CostBucke
     { label: zh ? "长上下文附加费" : "Long-Context Cliff", microUsd: cb.longContextSurcharge, color: "#dc2626" },
     { label: zh ? "优先通道附加费" : "Priority Tier", microUsd: cb.tierSurcharge, color: "#db2777" },
     { label: zh ? "服务端工具费" : "Server Tools", microUsd: cb.serverTool, color: "#059669" },
+    { label: zh ? "未分桶账单（未知模型单价）" : "Unallocated Reported (Unknown Catalog Rate)", microUsd: cb.unallocated ?? 0, color: "#71717a" },
   ];
   return raw
     .filter((b) => b.microUsd > 0)
@@ -349,7 +352,13 @@ interface EffectiveRowEconomics {
   readonly spendMicroUsd: number | null;
   readonly afterRangeMicroUsd: [number, number] | null;
   readonly savingsRangeMicroUsd: [number, number] | null;
-  readonly basis: "verified_calibrated" | "verified_sample" | "verified_blocked" | "estimated" | "none";
+  readonly basis:
+    | "verified_calibrated"
+    | "verified_sample"
+    | "verified_blocked"
+    | "exact_or_sim"
+    | "pool_only"
+    | "none";
   readonly basisLabel: string;
   readonly pctOnlyLabel?: string;
 }
@@ -434,13 +443,33 @@ function resolveEffectiveRowEconomics(
     }
   }
 
-  const after = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
+  if (g.savingsRangeMicroUsd) {
+    const after = calcAfterFixTuple(spend, g.savingsRangeMicroUsd);
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: after,
+      savingsRangeMicroUsd: g.savingsRangeMicroUsd,
+      basis: "exact_or_sim",
+      basisLabel: evidenceBadgeText(g.economicEvidence, lang),
+    };
+  }
+
+  if (spend !== null && spend > 0) {
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: null,
+      savingsRangeMicroUsd: null,
+      basis: "pool_only",
+      basisLabel: evidenceBadgeText("A", lang),
+    };
+  }
+
   return {
     spendMicroUsd: spend,
-    afterRangeMicroUsd: after,
-    savingsRangeMicroUsd: g.savingsRangeMicroUsd,
-    basis: g.savingsRangeMicroUsd ? "estimated" : "none",
-    basisLabel: g.savingsRangeMicroUsd ? (zh ? "理论估算" : "Estimated") : "",
+    afterRangeMicroUsd: null,
+    savingsRangeMicroUsd: null,
+    basis: "none",
+    basisLabel: "",
   };
 }
 
@@ -557,11 +586,19 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
 
   if (report.mode === "full") {
     const daily = totalCost > 0 && wDays > 0 ? formatUsd(Math.round(totalCost / wDays)) : "—";
+    const recentDailyStr =
+      report.steadyState?.recentDailySpendMicroUsd.kind === "known"
+        ? ` · ${zh ? `近 ${report.steadyState.recentDays}d 稳态` : `Recent ${report.steadyState.recentDays}d steady-state`} ~${formatUsd(report.steadyState.recentDailySpendMicroUsd.value)}/${zh ? "天" : "day"}`
+        : "";
+    const eligHitStr =
+      report.steadyState?.eligibleCacheHitRate?.kind === "known"
+        ? ` · EligibleHitRate **${(report.steadyState.eligibleCacheHitRate.value * 100).toFixed(1)}%**`
+        : "";
     lines.push(
-      `- **${zh ? `估算花费 (${wDays}d)` : `Est. Spend (${wDays}d)`}**: **${fmtSpendVal(report.overall.costMicroUsd, report.overall.unpricedModels.length > 0)}** (~${daily}/${zh ? "天" : "day"})`,
+      `- **${zh ? `估算花费 (${wDays}d)` : `Est. Spend (${wDays}d)`}**: **${fmtSpendVal(report.overall.costMicroUsd, report.overall.unpricedModels.length > 0)}** (~${daily}/${zh ? "天" : "day"}${recentDailyStr})`,
     );
     lines.push(
-      `- **Tokens**: **${fmtTok(totalTokensOf(report.overall.tokens))}** · ${zh ? "缓存命中率" : "Cache hit"} **${cacheHitPct(report.overall.tokens)}**`,
+      `- **Tokens**: **${fmtTok(totalTokensOf(report.overall.tokens))}** · ${zh ? "缓存命中率" : "Cache hit"} **${cacheHitPct(report.overall.tokens)}**${eligHitStr}`,
     );
     lines.push(
       `- **${zh ? "规模" : "Volume"}**: **${report.overall.calls.toLocaleString("en-US")}** ${zh ? "次调用" : "calls"} · **${report.overall.traces.toLocaleString("en-US")}** ${zh ? "条运行" : "runs"} · **${report.scan.callsites.length}** ${zh ? "个代码调用点" : "code callsites"}`,
@@ -620,17 +657,28 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
     lines.push("");
   }
 
-  // Section 2 — ONE unified table with in-place verification status
-  lines.push(zh ? "## 2. 全部优化项与验证结论" : "## 2. Optimization Summary");
+  // Ledger Health upfront section (separated from optimization savings!)
+  const lhIssues = report.ledgerHealth?.issues ?? [];
+  if (lhIssues.length > 0) {
+    lines.push(zh ? "### 账本健康与数据完整度（不计入省钱额）" : "### Ledger Health & Attribution Integrity (Excluded From Savings)");
+    lines.push("");
+    for (const iss of lhIssues) {
+      lines.push(`- **[${iss.ruleId ?? "LEDGER"}]** ${localizeFindingTitle(iss, lang)} — ${iss.remediation.summary}`);
+    }
+    lines.push("");
+  }
+
+  // Section 2 — ONE unified table strictly ordered L0 -> L1 -> L2
+  lines.push(zh ? "## 2. 全部优化项与验证结论（按 L0 → L1 → L2 体验安全等级排序）" : "## 2. Optimization Summary (Ranked L0 → L1 → L2 by UX Safety)");
   lines.push("");
 
   if (allMajor.length > 0 || minorDirect.length > 0) {
     lines.push(
       zh
-        ? `| 编号 | 验证状态 | 根因与实测方案 | 涉及模块 | ${wDays}天花费 | 优化后花费 | 预计可省（${wDays}天） |`
-        : `| Ref | Status | Root Cause & Verification | Scope | ${wDays}d Spend | After Fix | Est. Savings (${wDays}d) |`,
+        ? `| 编号 | 安全等级 | 验证状态 | 根因与实测方案 | 涉及模块 | ${wDays}天支出池 | 优化后花费 | 可省 / 证据口径（${wDays}天） |`
+        : `| Ref | UX Tier | Status | Root Cause & Verification | Scope | ${wDays}d Spend Pool | After Fix | Savings / Evidence (${wDays}d) |`,
     );
-    lines.push("|---|---|---|---|---:|---:|---:|");
+    lines.push("|---|---|---|---|---|---:|---:|---:|");
     for (const g of allMajor) {
       const bound = byRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
@@ -643,19 +691,17 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
             ? `**${fmtRangeTuple(eff.savingsRangeMicroUsd)}** (${eff.basisLabel})`
             : eff.pctOnlyLabel
               ? `**${eff.pctOnlyLabel}** (${eff.basisLabel})`
-              : "—";
+              : eff.basis === "pool_only"
+                ? `${zh ? "待实测" : "Pending"} (${eff.basisLabel})`
+                : "—";
       lines.push(
-        `| ${g.refNum} | ${statusLabel(bound.status, lang)} | ${titleCell} | \`${escapeMd(scopePreview(g.features))}\` | ${fmtSpendCompactNum(eff.spendMicroUsd)} | ${fmtRangeTuple(eff.afterRangeMicroUsd)} | ${savCell} |`,
+        `| ${g.refNum} | ${uxLevelBadgeText(g.uxLevel, lang)} | ${statusLabel(bound.status, lang)} | ${titleCell} | \`${escapeMd(scopePreview(g.features))}\` | ${fmtSpendCompactNum(eff.spendMicroUsd)} | ${fmtRangeTuple(eff.afterRangeMicroUsd)} | ${savCell} |`,
       );
     }
     if (minorDirect.length > 0) {
       const mSpend = minorDirect.reduce((s, g) => s + (g.totalSpendMicroUsd ?? 0), 0);
-      const mSav: [number, number] = [
-        minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[0] ?? 0), 0),
-        minorDirect.reduce((s, g) => s + (g.savingsRangeMicroUsd?.[1] ?? 0), 0),
-      ];
       lines.push(
-        `| ${zh ? "长尾" : "Minor"} | — | ${zh ? `${minorDirect.length} 项低影响问题（合计 <1%）` : `${minorDirect.length} low-impact items (<1% of spend)`} | — | ${formatUsdCompact(mSpend)} | ${fmtRangeTuple(calcAfterFixTuple(mSpend, mSav))} | ${fmtRangeTuple(mSav)} (${zh ? "理论估算" : "Estimated"}) |`,
+        `| ${zh ? "长尾" : "Minor"} | — | — | ${zh ? `${minorDirect.length} 项低影响支出池（合计 <1%）` : `${minorDirect.length} low-impact pools (<1% of spend)`} | — | ${formatUsdCompact(mSpend)} | — | ${zh ? "支出池待验 (A)" : "Spend Pool (A)"} |`,
       );
     }
     lines.push("");
@@ -673,13 +719,18 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
     const savStr = eff.savingsRangeMicroUsd
       ? fmtRangeTuple(eff.savingsRangeMicroUsd)
       : eff.pctOnlyLabel ?? "—";
-    lines.push(`### ${g.refNum} ${g.title}`);
+    lines.push(`### ${g.refNum} [${uxLevelBadgeText(g.uxLevel, lang)}] ${g.title}`);
     lines.push("");
     lines.push(
       spendStr === "—"
-        ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)}${eff.pctOnlyLabel ? ` · **${eff.basisLabel}**: ${eff.pctOnlyLabel}` : ""}`
-        : `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}**: ${spendStr} → **${zh ? "优化后花费" : "After Fix"}**: ${afterStr} · **${zh ? `预计可省（${wDays}天）` : `Est. Savings (${wDays}d)`}**: **${savStr}** (${eff.basisLabel})`,
+        ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? "证据口径" : "Evidence"}**: ${eff.basisLabel || evidenceBadgeText(g.economicEvidence, lang)}${eff.pctOnlyLabel ? ` · ${eff.pctOnlyLabel}` : ""}`
+        : eff.basis === "pool_only"
+          ? `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天可优化支出池` : `${wDays}d Addressable Spend Pool`}**: ${spendStr} · **${zh ? "预计可省" : "Savings"}**: ${zh ? "待回放/实测验证（不臆测折扣）" : "Pending Replay/Bench verification (no synthetic % guess)"}`
+          : `- **${zh ? "验证状态" : "Status"}**: ${statusLabel(bound.status, lang)} · **${zh ? `${wDays}天花费` : `${wDays}d Spend`}**: ${spendStr} → **${zh ? "优化后花费" : "After Fix"}**: ${afterStr} · **${zh ? `可省（${wDays}天）` : `Savings (${wDays}d)`}**: **${savStr}** (${eff.basisLabel})`,
     );
+    if (g.qualityRisks.length > 0) {
+      lines.push(`- **${zh ? "体验/质量风险提示" : "UX & Quality Risk"}**: ${g.qualityRisks.join(zh ? "；" : "; ")}`);
+    }
     lines.push(`**${zh ? "(1) 问题原因" : "(1) Root Cause"}**: ${g.mechanism}`);
     lines.push("");
     lines.push(`**${zh ? "(2) 修复方案与验证要求" : "(2) Proposed Fix & Verification"}**: ${g.actionSummary}`);
@@ -872,18 +923,31 @@ function renderImpactSvg(
             ? zh
               ? "已拦截 "
               : "blocked "
-            : zh
-              ? "估算省 "
-              : "est. −";
-      const savFill = eff.basis === "verified_blocked" ? "#b91c1c" : "#15803d";
+            : eff.basis === "exact_or_sim"
+              ? zh
+                ? "可省 "
+                : "save −"
+              : zh
+                ? "支出池待验"
+                : "spend pool (A)";
+      const savFill =
+        eff.basis === "verified_blocked"
+          ? "#b91c1c"
+          : eff.basis === "pool_only"
+            ? "#71717a"
+            : "#15803d";
+      const valText =
+        eff.basis === "pool_only"
+          ? `${escapeHtml(formatUsdCompact(spend))} <tspan fill="${savFill}" font-weight="600">(${tag})</tspan>`
+          : `${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="${savFill}" font-weight="700">(${tag}${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))})</tspan>`;
       return `
       <g transform="translate(0,${y})">
-        <text x="0" y="13" class="svg-label">${escapeHtml(g.refNum)} · ${escapeHtml(short)}</text>
+        <text x="0" y="13" class="svg-label">${escapeHtml(g.refNum)} [${escapeHtml(g.uxLevel)}] ${escapeHtml(short)}</text>
         <rect x="${labelW}" y="3" width="${barW}" height="11" rx="2" fill="#f4f4f5" />
-        ${afterLoW > 0 ? `<rect x="${labelW}" y="3" width="${afterLoW.toFixed(1)}" height="11" rx="2" fill="#52525b" />` : ""}
+        ${afterLoW > 0 ? `<rect x="${labelW}" y="3" width="${afterLoW.toFixed(1)}" height="11" rx="2" fill="${eff.basis === "pool_only" ? "#94a3b8" : "#52525b"}" />` : ""}
         ${rangeW > 0 ? `<rect x="${(labelW + afterLoW).toFixed(1)}" y="3" width="${rangeW.toFixed(1)}" height="11" fill="#cbd5e1" />` : ""}
         ${minSavW > 0 ? `<rect x="${(labelW + afterHiW).toFixed(1)}" y="3" width="${minSavW.toFixed(1)}" height="11" rx="2" fill="#15803d" />` : ""}
-        <text x="${labelW + barW + 10}" y="13" class="svg-val">${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="${savFill}" font-weight="700">(${tag}${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))})</tspan></text>
+        <text x="${labelW + barW + 10}" y="13" class="svg-val">${valText}</text>
       </g>`;
     })
     .join("");
@@ -909,6 +973,11 @@ function severityPill(sev: Finding["severity"]): string {
   const cls = sev === "high" ? "b-high" : sev === "medium" ? "b-med" : "b-low";
   const label = sev === "high" ? "HIGH" : sev === "medium" ? "MEDIUM" : "LOW";
   return `<span class="badge ${cls}">${label}</span>`;
+}
+
+function uxLevelPillHtml(ux: GroupedRootCause["uxLevel"], lang: ReportLang): string {
+  const cls = ux === "L0" ? "b-go" : ux === "L1" ? "b-verify" : "b-med";
+  return `<span class="badge ${cls}">${uxLevelBadgeText(ux, lang)}</span>`;
 }
 
 function verdictPill(v: BenchVariantVerdict["verdict"], lang: ReportLang): string {
@@ -1279,8 +1348,11 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         if (eff.basis === "verified_blocked") {
           return `<div class="bad nw"><strong>$0</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
         }
-        if (eff.savingsRangeMicroUsd) {
+        if (eff.basis === "exact_or_sim" && eff.savingsRangeMicroUsd) {
           return `<div class="sav nw"><strong>${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))}</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        if (eff.basis === "pool_only") {
+          return `<div class="muted nw">${zh ? "待实测" : "Pending"}</div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
         }
         return '<span class="muted">—</span>';
       })();
@@ -1288,8 +1360,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
       return `
       <tr>
         <td class="nw" style="width:4.5%;"><strong>${escapeHtml(g.refNum)}</strong></td>
-        <td class="nw" style="width:10.5%;">${statusBadgeHtml(bound.status, lang)}</td>
-        <td style="width:${isFull ? "39%" : "53%"};">
+        <td class="nw" style="width:12%;"><div>${uxLevelPillHtml(g.uxLevel, lang)}</div><div style="margin-top:3px;">${statusBadgeHtml(bound.status, lang)}</div></td>
+        <td style="width:${isFull ? "37.5%" : "51.5%"};">
           <div><strong>${renderInlineHtml(g.title)}</strong></div>
           ${vSubHtml}
         </td>
@@ -1327,8 +1399,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
 
   const statusLegendHtml = `<p class="static-note">${
     zh
-      ? `<strong>口径说明：</strong>全表花费与可省金额均统一为 <strong>${wDays} 天</strong>窗口；凡已通过多日时序回放 (<code>trimto replay</code>) 或质量实测 (<code>trimto bench</code>) 验证的条目，表中的「优化后花费」与「预计可省」均已直接更新为<strong>实测值</strong>（下方标注「多日回放 -X%」或「实测校准 -X%」），尚未回放的条目保留「理论估算」标注。详细双门禁回放证据见第 3 节各项「(4) 验收」。`
-      : `<strong>Accounting note:</strong> All spend and savings columns use the same <strong>${wDays}-day</strong> window. Verified items display <strong>multi-day replay</strong> (<code>Timeline -X%</code>) or <strong>trace-calibrated bench</strong> (<code>Verified -X%</code>) values in-place; unverified items keep static/trace estimates (tagged <code>Estimated</code>). Full Dual-Gate evidence appears inside each finding's Section (4).`
+      ? `<strong>排序与口径说明：</strong>全表严格按 <strong>L0（零体验风险）→ L1（架构待验）→ L2（质量敏感）</strong>字典序排序，统一 <strong>${wDays} 天</strong>窗口。<strong>E</strong>（确定性反事实）/ <strong>S</strong>（时间线模拟）展示可证明的净省钱额；<strong>A</strong>（支出池待验）在未通过 <code>trimto replay</code> / <code>trimto bench</code> 前仅展示可优化支出池，绝不虚构折扣区间。`
+      : `<strong>Ranking & accounting note:</strong> Strictly ordered lexicographically by <strong>L0 (Zero UX Risk) → L1 (Arch Verify) → L2 (Quality Risk)</strong> over a uniform <strong>${wDays}-day</strong> window. <strong>E</strong> (Exact Counterfactual) and <strong>S</strong> (Timeline Sim) show provable savings; <strong>A</strong> (Addressable Spend Pool) never fabricates synthetic % savings before Dual-Gate <code>trimto replay</code> / <code>trimto bench</code> verification.`
   }</p>`;
 
   // 3. Root-Cause & Verification Deep Dive (with (4) embedded bench right inside each 3.X!)
@@ -1444,17 +1516,21 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
               ? zh
                 ? "实测结论"
                 : "Bench Result"
-              : zh
-                ? `理论估算可省（${wDays}天）`
-                : `Est. Savings (${wDays}d)`;
+              : eff.basis === "exact_or_sim"
+                ? eff.basisLabel
+                : zh
+                  ? "预计可省"
+                  : "Est. Savings";
       const railMetaHtml = hasMoney
         ? `<div class="rail-meta">
+            <div><span class="rk">${zh ? "体验安全" : "UX Safety"}</span><span class="rv">${uxLevelPillHtml(g.uxLevel, lang)}</span></div>
             <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
-            ${spendStr !== "—" ? `<div><span class="rk">${zh ? `${wDays}天累计花费` : `${wDays}d Spend`}</span><span class="rv rail-num">${escapeHtml(spendStr)}</span></div>` : ""}
+            ${spendStr !== "—" ? `<div><span class="rk">${zh ? `${wDays}天支出池` : `${wDays}d Spend Pool`}</span><span class="rv rail-num">${escapeHtml(spendStr)}</span></div>` : ""}
             ${afterStr !== "—" ? `<div><span class="rk">${zh ? "优化后花费" : "After Fix"}</span><span class="rv">${escapeHtml(afterStr)}</span></div>` : ""}
-            <div><span class="rk">${escapeHtml(savRailLabel)}</span><span class="rv rail-num ${eff.basis === "verified_blocked" ? "bad" : "sav"}">${escapeHtml(eff.basis === "verified_blocked" ? "$0" : savStr)}</span></div>
+            <div><span class="rk">${escapeHtml(savRailLabel)}</span><span class="rv rail-num ${eff.basis === "verified_blocked" ? "bad" : eff.basis === "pool_only" ? "muted" : "sav"}">${escapeHtml(eff.basis === "verified_blocked" ? "$0" : eff.basis === "pool_only" ? (zh ? "待实测" : "Pending") : savStr)}</span></div>
           </div>`
         : `<div class="rail-meta">
+            <div><span class="rk">${zh ? "体验安全" : "UX Safety"}</span><span class="rv">${uxLevelPillHtml(g.uxLevel, lang)}</span></div>
             <div><span class="rk">${zh ? "验证状态" : "Status"}</span><span class="rv ${statusRailCls}">${statusLabel(bound.status, lang)}</span></div>
             <div><span class="rk">${zh ? "命中数量" : "Matches"}</span><span class="rv">${groupHitCount(g, isFull)}${zh ? " 处" : ""}</span></div>
             <div><span class="rk">${zh ? "涉及模块" : "Scope"}</span><span class="rv mono-xs">${formatBreakableCode(scopePreview(g.features))}</span></div>
@@ -1501,6 +1577,11 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
               ${steps.length > 0 ? `<ol class="action-steps">${steps.map((s) => `<li>${renderInlineHtml(s)}</li>`).join("")}</ol>` : ""}
               ${codeHint ? `<pre class="code-box">${escapeHtml(codeHint)}</pre>` : ""}
               ${
+                g.qualityRisks.length > 0
+                  ? `<p class="verify-line" style="border-left-color:#d97706;"><strong style="color:#b45309;">${zh ? "体验/质量风险：" : "UX / Quality Risk:"}</strong> ${escapeHtml(g.qualityRisks.join(zh ? "；" : "; "))}</p>`
+                  : ""
+              }
+              ${
                 bound.benches.length === 0
                   ? `<p class="verify-line"><strong class="${isVerify ? "vl-req" : "vl-inf"}">${zh ? "上线前需验证：" : "Pre-rollout verification:"}</strong> ${escapeHtml(g.verifyNote)}</p>`
                   : ""
@@ -1517,9 +1598,9 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
                   isFull
                     ? `<th>${zh ? "业务模块与代码" : "Feature & Code"}</th>
                 <th>${zh ? "检出情况与样本" : "Finding & Top Examples"}</th>
-                <th class="num">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th>
+                <th class="num">${zh ? `${wDays}天支出池` : `${wDays}d Spend Pool`}</th>
                 <th class="num">${zh ? "优化后" : "After Fix"}</th>
-                <th class="num">${zh ? "理论可省" : "Est. Savings"}</th>`
+                <th class="num">${zh ? "可省" : "Savings"}</th>`
                     : `<th>${zh ? "业务模块" : "Feature"}</th>
                 <th>${zh ? "代码位置" : "Code Location"}</th>
                 <th>${zh ? "检出细节" : "Detail"}</th>`
@@ -1673,14 +1754,15 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
           : zh
             ? `${noReplayCount} 项无需回放`
             : `${noReplayCount} no-replay`;
+  const l0Count = allMajor.filter((g) => g.uxLevel === "L0").length;
+  const l1Count = allMajor.filter((g) => g.uxLevel === "L1").length;
+  const l2Count = allMajor.filter((g) => g.uxLevel === "L2").length;
   const kpi4Sub =
     verifiedBoundGroups.length > 0
       ? zh
         ? `${feasibleGroupCount} 项可行 · ${blockedGroupCount} 项拦截 · ${noReplayCount} 项无需回放`
         : `${feasibleGroupCount} ship · ${blockedGroupCount} blocked · ${noReplayCount} no-replay`
-      : allMajor[0]?.savingsRangeMicroUsd
-        ? `${zh ? "头号理论可省" : "Top est."}: ${fmtRangeTuple(allMajor[0].savingsRangeMicroUsd)}`
-        : `${report.findings.length} ${zh ? "条检出" : "finding(s)"}`;
+      : `L0: ${l0Count} · L1: ${l1Count} · L2: ${l2Count} (${report.findings.length} ${zh ? "条检出" : "findings"})`;
 
   const modeLabel =
     report.mode === "full"
@@ -1974,7 +2056,17 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     <div class="kpi">
       <div class="kpi-lbl">${report.mode === "full" ? (zh ? `估算花费 (${wDays}d)` : `Est. Spend (${wDays}d)`) : (zh ? "LLM 调用点" : "LLM Callsites")}</div>
       <div class="kpi-val">${report.mode === "full" ? escapeHtml(fmtSpendVal(report.overall.costMicroUsd, hasUnpriced)) : report.scan.callsites.length}</div>
-      <div class="kpi-sub">${report.mode === "full" ? `~${escapeHtml(dailyAvg)}/${zh ? "天" : "day"}` : zh ? `覆盖 ${distinctFeatures.size} 个业务模块` : `across ${distinctFeatures.size} feature(s)`}</div>
+      <div class="kpi-sub">${
+        report.mode === "full"
+          ? report.steadyState?.recentDailySpendMicroUsd.kind === "known" &&
+            report.steadyState.recentDays > 0 &&
+            report.steadyState.recentDays < wDays
+            ? `~${escapeHtml(dailyAvg)}/${zh ? "天" : "d"} · ${zh ? `近${report.steadyState.recentDays}d` : `last ${report.steadyState.recentDays}d`} ${escapeHtml(formatUsd(report.steadyState.recentDailySpendMicroUsd.value))}/${zh ? "天" : "d"}`
+            : `~${escapeHtml(dailyAvg)}/${zh ? "天" : "day"}`
+          : zh
+            ? `覆盖 ${distinctFeatures.size} 个业务模块`
+            : `across ${distinctFeatures.size} feature(s)`
+      }</div>
     </div>
     <div class="kpi">
       <div class="kpi-lbl">${report.mode === "full" ? (zh ? "总 Token 消耗" : "Total Tokens") : (zh ? "识别到的模型" : "Detected Models")}</div>
@@ -1994,6 +2086,20 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   </section>
 
   ${report.mode === "full" ? renderCostBarSvg(buckets, lang) : staticNoticeHtml}
+
+  ${
+    (report.ledgerHealth?.issues.length ?? 0) > 0
+      ? `<div class="static-note" style="border-left-color:#2563eb;">
+    <strong>${zh ? "账本健康与数据完整度（独立于省钱额）：" : "Ledger Health & Attribution Integrity (Excluded From Savings):"}</strong>
+    ${report.ledgerHealth!.issues
+      .map(
+        (iss) =>
+          `<div style="margin-top:3px;"><code>${escapeHtml(iss.ruleId ?? "LEDGER")}</code> ${renderInlineHtml(localizeFindingTitle(iss, lang))}</div>`,
+      )
+      .join("")}
+  </div>`
+      : ""
+  }
 
   ${
     featureRowsHtml
@@ -2038,12 +2144,12 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     <thead>
       <tr>
         <th>${zh ? "编号" : "Ref"}</th>
-        <th>${zh ? "验证状态" : "Status"}</th>
+        <th>${zh ? "安全等级 / 状态" : "UX Tier / Status"}</th>
         <th>${zh ? "根因与实测方案结论" : "Root Cause & Verified Decision"}</th>
         <th>${zh ? "涉及模块" : "Scope"}</th>
         ${
           isFull
-            ? `<th class="num nw">${zh ? `${wDays}天花费` : `${wDays}d Spend`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? `预计可省（${wDays}天）` : `Est. Savings (${wDays}d)`}</th>`
+            ? `<th class="num nw">${zh ? `${wDays}天支出池` : `${wDays}d Spend Pool`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? `可省 / 口径（${wDays}天）` : `Savings / Basis (${wDays}d)`}</th>`
             : `<th>${zh ? "等级" : "Sev."}</th><th class="num">${zh ? "命中处" : "Hits"}</th>`
         }
       </tr>

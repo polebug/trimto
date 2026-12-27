@@ -25,6 +25,8 @@ export interface ModelPriceRule {
   readonly longContextInputMultiplier?: number;
   readonly longContextOutputMultiplier?: number;
   readonly suggestedMidTier?: string;
+  readonly effectiveFrom?: string;
+  readonly sourceUrl?: string;
 }
 
 export interface PriceCatalog {
@@ -34,10 +36,15 @@ export interface PriceCatalog {
 
 export interface PricedEventResult {
   readonly costMicroUsd: Value<number>;
+  /** Marginal cash cost (0 for fixed subscription quota calls). */
+  readonly cashCostMicroUsd: Value<number>;
   readonly buckets: CostBucketsMicroUsd;
+  /** True when per-bucket amounts were proportionally allocated from a reported total or are unverified due to unknown pricing. */
+  readonly bucketsAllocated: boolean;
+  readonly pricingUnknown: boolean;
   readonly rule: ModelPriceRule | null;
   readonly appliedLongContextCliff: boolean;
-  readonly priceSource: "reported" | "catalog" | "unpriced";
+  readonly priceSource: "reported" | "catalog" | "unpriced" | "subscription";
 }
 
 const ZERO_BUCKETS: CostBucketsMicroUsd = {
@@ -49,6 +56,7 @@ const ZERO_BUCKETS: CostBucketsMicroUsd = {
   longContextSurcharge: 0,
   tierSurcharge: 0,
   serverTool: 0,
+  unallocated: 0,
 };
 
 let cachedCatalog: PriceCatalog | null = null;
@@ -87,12 +95,22 @@ export function loadPriceCatalog(overridePath?: string): PriceCatalog {
   return base;
 }
 
-/** Strips provider prefixes like `openai/`, `anthropic/`, `google/`, `vertex/` and normalizes dots/hyphens. */
+/** Strips provider prefixes like `openai/`, `anthropic/`, `google/`, `vertex/` and normalizes case. */
 export function normalizeModelId(raw: string): string {
   const trimmed = raw.trim().toLowerCase();
   const slashIdx = trimmed.lastIndexOf("/");
   const bare = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
   return bare.replace(/^models\//, "");
+}
+
+function extractProviderHint(raw: string): string | undefined {
+  const trimmed = raw.trim().toLowerCase();
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx <= 0) return undefined;
+  const prefix = trimmed.slice(0, slashIdx);
+  if (prefix === "vertex" || prefix === "gemini") return "google";
+  if (prefix === "bedrock") return undefined;
+  return prefix;
 }
 
 function wildcardMatch(pattern: string, value: string): boolean {
@@ -102,17 +120,51 @@ function wildcardMatch(pattern: string, value: string): boolean {
   return new RegExp(`^${escaped}$`).test(normVal);
 }
 
-export function resolveModelPrice(catalog: PriceCatalog, rawModelId: string): ModelPriceRule | null {
+/**
+ * Specificity score for model pattern matching:
+ * exact literal > longer literal prefix (excluding `*`) > wildcard fallback.
+ * Prevents generic patterns like `gpt-5*` from shadowing specific variants like `gpt-5.4-mini*`.
+ */
+function patternSpecificity(pattern: string, matchedExact: boolean): number {
+  const literalLen = pattern.replaceAll("*", "").length;
+  const wildcardCount = (pattern.match(/\*/g) ?? []).length;
+  return (matchedExact ? 10_000 : 0) + literalLen * 10 - wildcardCount * 5;
+}
+
+export function resolveModelPrice(
+  catalog: PriceCatalog,
+  rawModelId: string,
+  providerHint?: string,
+): ModelPriceRule | null {
   if (!rawModelId) return null;
   const norm = normalizeModelId(rawModelId);
-  // Also allow matching dots vs hyphens for versions like claude-haiku-4.5 vs claude-haiku-4-5
   const hyphenated = norm.replace(/(\d)\.(\d)/g, "$1-$2");
-  for (const rule of catalog.models) {
-    if (wildcardMatch(rule.pattern, norm) || wildcardMatch(rule.pattern, hyphenated)) {
-      return rule;
+  const effectiveProvider = (providerHint?.trim().toLowerCase() || extractProviderHint(rawModelId)) ?? undefined;
+
+  let bestRule: ModelPriceRule | null = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < catalog.models.length; i++) {
+    const rule = catalog.models[i];
+    if (effectiveProvider && rule.provider !== effectiveProvider) {
+      // Allow gateway/bedrock/openrouter prefixes that don't match canonical vendor names
+      if (["openai", "anthropic", "google", "deepseek"].includes(effectiveProvider)) {
+        continue;
+      }
+    }
+    const normPat = rule.pattern.toLowerCase();
+    const matchedExact = normPat === norm || normPat === hyphenated;
+    const matched = matchedExact || wildcardMatch(rule.pattern, norm) || wildcardMatch(rule.pattern, hyphenated);
+    if (!matched) continue;
+
+    // Slight tie-breaker favoring earlier entries (e.g. user overrides prepended to catalog)
+    const score = patternSpecificity(rule.pattern, matchedExact) * 1000 - i;
+    if (score > bestScore) {
+      bestScore = score;
+      bestRule = rule;
     }
   }
-  return null;
+  return bestRule;
 }
 
 /** Exact micro-USD conversion using BigInt so billion-token sums never overflow IEEE-754. */
@@ -129,11 +181,26 @@ export function tokensToMicroUsd(tokens: number, usdPerMTok: number): number {
 }
 
 export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): PricedEventResult {
-  const rule = resolveModelPrice(catalog, event.modelId);
+  const rule = resolveModelPrice(catalog, event.modelId, event.provider);
+  const isSubscription = event.billingMode === "subscription";
+
+  // Fixed-quota subscription calls have $0 marginal cash cost (never fabricate cash savings!).
+  if (isSubscription && (event.reportedCostUsd === undefined || event.reportedCostUsd === 0)) {
+    return {
+      costMicroUsd: known(0),
+      cashCostMicroUsd: known(0),
+      buckets: ZERO_BUCKETS,
+      bucketsAllocated: false,
+      pricingUnknown: !rule,
+      rule,
+      appliedLongContextCliff: false,
+      priceSource: "subscription",
+    };
+  }
 
   if (typeof event.reportedCostUsd === "number" && Number.isFinite(event.reportedCostUsd) && event.reportedCostUsd >= 0) {
     const reportedMicro = Math.round(event.reportedCostUsd * 1_000_000);
-    // Still compute proportional bucket breakdown when rule exists so Cost Composition chart is accurate.
+    const cashMicro = isSubscription ? 0 : reportedMicro;
     if (rule) {
       const est = computeRuleCost(event, rule);
       const estTotal = sumBuckets(est.buckets);
@@ -151,67 +218,37 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
         };
         return {
           costMicroUsd: known(reportedMicro),
+          cashCostMicroUsd: known(cashMicro),
           buckets: scaled,
+          bucketsAllocated: true,
+          pricingUnknown: false,
           rule,
           appliedLongContextCliff: est.appliedLongContextCliff,
-          priceSource: "reported",
+          priceSource: isSubscription ? "subscription" : "reported",
         };
       }
     }
-    // When rule is unknown (e.g., custom/internal gateway alias) but reportedCostUsd is known,
-    // apportion reported spend across token buckets using standard industry relative weights
-    // (1.0 uncached, 0.1 cache read, 1.25 5m write, 2.0 1h write, 5.0 output), including standard
-    // 2× input / 1.5× output long-context cliff surcharge above 200k (or 272k for OpenAI gpt-*).
-    const wUncached = event.inputTokens * 1.0;
-    const wCacheRead = event.cacheReadTokens * 0.1;
-    const wCwShort = event.cacheWriteShortTokens * 1.25;
-    const wCwLong = event.cacheWriteLongTokens * 2.0;
-    const wInputTotal = wUncached + wCacheRead + wCwShort + wCwLong;
-    const wOutput = event.outputTokens * 5.0;
-    const wBaseSum = wInputTotal + wOutput;
-    if (wBaseSum > 0 && reportedMicro > 0) {
-      const cliffThreshold = /(?:^|\/)gpt-/i.test(event.modelId) ? 272_000 : 200_000;
-      const isCliff = event.totalInputTokens > cliffThreshold;
-      let longContextSurcharge = 0;
-      if (isCliff) {
-        const wSurcharge = wInputTotal * 1.0 + wOutput * 0.5;
-        longContextSurcharge = Math.round((reportedMicro * wSurcharge) / (wBaseSum + wSurcharge));
-      }
-      const baseMicro = Math.max(0, reportedMicro - longContextSurcharge);
-      const u = Math.round((baseMicro * wUncached) / wBaseSum);
-      const cr = Math.round((baseMicro * wCacheRead) / wBaseSum);
-      const cws = Math.round((baseMicro * wCwShort) / wBaseSum);
-      const cwl = Math.round((baseMicro * wCwLong) / wBaseSum);
-      const out = Math.max(0, baseMicro - u - cr - cws - cwl);
-      return {
-        costMicroUsd: known(reportedMicro),
-        buckets: {
-          ...ZERO_BUCKETS,
-          uncachedInput: u,
-          cacheRead: cr,
-          cacheWriteShort: cws,
-          cacheWriteLong: cwl,
-          output: out,
-          longContextSurcharge,
-        },
-        rule,
-        appliedLongContextCliff: isCliff,
-        priceSource: "reported",
-      };
-    }
+    // P0 invariant: when pricing rule is unknown, preserve authoritative reported total
+    // in `unallocated` WITHOUT mislabeling it as 100% uncachedInput or fabricating synthetic cliffs!
     return {
       costMicroUsd: known(reportedMicro),
-      buckets: { ...ZERO_BUCKETS, uncachedInput: reportedMicro },
+      cashCostMicroUsd: known(cashMicro),
+      buckets: { ...ZERO_BUCKETS, unallocated: reportedMicro },
+      bucketsAllocated: true,
+      pricingUnknown: !rule,
       rule,
       appliedLongContextCliff: false,
-      priceSource: "reported",
+      priceSource: isSubscription ? "subscription" : "reported",
     };
   }
 
   if (!rule) {
     return {
       costMicroUsd: unavailable(`unpriced_model:${event.modelId}`),
+      cashCostMicroUsd: unavailable(`unpriced_model:${event.modelId}`),
       buckets: ZERO_BUCKETS,
+      bucketsAllocated: false,
+      pricingUnknown: true,
       rule: null,
       appliedLongContextCliff: false,
       priceSource: "unpriced",
@@ -219,12 +256,16 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
   }
 
   const computed = computeRuleCost(event, rule);
+  const total = sumBuckets(computed.buckets);
   return {
-    costMicroUsd: known(sumBuckets(computed.buckets)),
+    costMicroUsd: known(total),
+    cashCostMicroUsd: known(isSubscription ? 0 : total),
     buckets: computed.buckets,
+    bucketsAllocated: false,
+    pricingUnknown: false,
     rule,
     appliedLongContextCliff: computed.appliedLongContextCliff,
-    priceSource: "catalog",
+    priceSource: isSubscription ? "subscription" : "catalog",
   };
 }
 
@@ -238,6 +279,7 @@ function computeRuleCost(
   const cwLongRate = rule.cacheWriteLongPerMTok ?? cwShortRate;
   const baseCacheWriteShort = tokensToMicroUsd(event.cacheWriteShortTokens, cwShortRate);
   const baseCacheWriteLong = tokensToMicroUsd(event.cacheWriteLongTokens, cwLongRate);
+  // Gemini reports thoughtsTokenCount separately from candidatesTokenCount; OpenAI includes reasoning inside outputTokens.
   const baseOutput = tokensToMicroUsd(event.outputTokens, rule.outputPerMTok);
 
   let longContextSurcharge = 0;
@@ -268,11 +310,15 @@ function computeRuleCost(
     longContextSurcharge;
 
   let tierSurcharge = 0;
-  let batchScale = 1.0;
+  let tierScale = 1.0;
   if (event.serviceTier === "priority") {
     tierSurcharge = Math.round(subTotal * 0.5);
   } else if (event.serviceTier === "batch" || event.serviceTier === "flex") {
-    batchScale = 0.5;
+    tierScale = 0.5;
+  } else if (event.backgroundCompletionWindow === "8h") {
+    tierScale = 0.6; // 40% discount
+  } else if (event.backgroundCompletionWindow === "2h") {
+    tierScale = 0.7; // 30% discount
   }
 
   // Server web search / grounding calls (~$10 / 1,000 calls = 10,000 micro-USD per call)
@@ -281,12 +327,12 @@ function computeRuleCost(
   return {
     appliedLongContextCliff,
     buckets: {
-      uncachedInput: Math.round(baseUncached * batchScale),
-      cacheRead: Math.round(baseCacheRead * batchScale),
-      cacheWriteShort: Math.round(baseCacheWriteShort * batchScale),
-      cacheWriteLong: Math.round(baseCacheWriteLong * batchScale),
-      output: Math.round(baseOutput * batchScale),
-      longContextSurcharge: Math.round(longContextSurcharge * batchScale),
+      uncachedInput: Math.round(baseUncached * tierScale),
+      cacheRead: Math.round(baseCacheRead * tierScale),
+      cacheWriteShort: Math.round(baseCacheWriteShort * tierScale),
+      cacheWriteLong: Math.round(baseCacheWriteLong * tierScale),
+      output: Math.round(baseOutput * tierScale),
+      longContextSurcharge: Math.round(longContextSurcharge * tierScale),
       tierSurcharge,
       serverTool,
     },
@@ -302,7 +348,8 @@ export function sumBuckets(b: CostBucketsMicroUsd): number {
     b.output +
     b.longContextSurcharge +
     b.tierSurcharge +
-    b.serverTool
+    b.serverTool +
+    (b.unallocated ?? 0)
   );
 }
 

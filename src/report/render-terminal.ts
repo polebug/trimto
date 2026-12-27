@@ -80,9 +80,17 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
     );
   }
 
+  if (report.ledgerHealth && report.ledgerHealth.issues.length > 0) {
+    lines.push("");
+    lines.push("LEDGER HEALTH (EXCLUDED FROM SAVINGS)");
+    for (const iss of report.ledgerHealth.issues) {
+      lines.push(`  · [${iss.ruleId ?? "LEDGER"}] ${iss.title}`);
+    }
+  }
+
   if (allMajor.length > 0) {
     lines.push("");
-    lines.push("OPTIMIZATION & VERIFICATION SUMMARY");
+    lines.push("OPTIMIZATION & VERIFICATION SUMMARY (RANKED L0 → L1 → L2)");
     for (const g of allMajor) {
       const attachedBench = verifications.filter(
         (v) =>
@@ -106,16 +114,20 @@ export function renderAuditTerminal(report: AuditReport, lang: ReportLang = "en"
       }
       const spend = g.totalSpendMicroUsd !== null ? formatUsdCompact(g.totalSpendMicroUsd) : "—";
       const sav = g.savingsRangeMicroUsd
-        ? `${formatUsdCompact(g.savingsRangeMicroUsd[0])}–${formatUsdCompact(g.savingsRangeMicroUsd[1])}`
+        ? `${formatUsdCompact(g.savingsRangeMicroUsd[0])}${g.savingsRangeMicroUsd[0] === g.savingsRangeMicroUsd[1] ? "" : `–${formatUsdCompact(g.savingsRangeMicroUsd[1])}`}`
         : "—";
       const after =
         g.totalSpendMicroUsd !== null && g.savingsRangeMicroUsd
-          ? `${formatUsdCompact(Math.max(0, g.totalSpendMicroUsd - g.savingsRangeMicroUsd[1]))}–${formatUsdCompact(Math.max(0, g.totalSpendMicroUsd - g.savingsRangeMicroUsd[0]))}`
+          ? `${formatUsdCompact(Math.max(0, g.totalSpendMicroUsd - g.savingsRangeMicroUsd[1]))}${g.savingsRangeMicroUsd[0] === g.savingsRangeMicroUsd[1] ? "" : `–${formatUsdCompact(Math.max(0, g.totalSpendMicroUsd - g.savingsRangeMicroUsd[0]))}`}`
           : "—";
+      const econLine =
+        spend !== "—" && sav !== "—"
+          ? `\n      ${report.windowDays}d ${spend} → After ${after} · Save ${sav} (${g.economicEvidence})`
+          : spend !== "—"
+            ? `\n      ${report.windowDays}d Addressable Spend Pool: ${spend} (A · Pending Replay/Bench)`
+            : "";
       lines.push(
-        spend !== "—"
-          ? `  ${g.refNum} [${tag} · ${g.severity.toUpperCase()}] ${g.title}\n      ${report.windowDays}d ${spend} → After ${after} · Est. Save ${sav}`
-          : `  ${g.refNum} [${tag} · ${g.severity.toUpperCase()}] ${g.title}`,
+        `  ${g.refNum} [${g.uxLevel} · ${tag} · ${g.severity.toUpperCase()}] ${g.title}${econLine}`,
       );
       for (const r of attachedReplay) {
         for (const { summary: c, verdict: v } of rankReplayCandidates(r)) {

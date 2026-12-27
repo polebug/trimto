@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { emptyBreakdown } from "../core/ledger.js";
+import { emptyLedgerAggregation } from "../app/audit.js";
 import { type PriceCatalog, loadPriceCatalog, resolveModelPrice } from "../core/pricing.js";
 import type {
   CodeCallsite,
@@ -12,7 +12,7 @@ import type {
   CodeCheckVerdict,
   Finding,
 } from "../core/types.js";
-import { runDetectors } from "../detectors/index.js";
+import { runDetectorsDetailed } from "../detectors/index.js";
 import type { ReportLang } from "../report/explain.js";
 import { localizeFindingTitle } from "../report/explain.js";
 import { scanRepository } from "../scanner/index.js";
@@ -249,18 +249,14 @@ export function runCodeCheck(opts: RunCodeCheckOptions): CodeCheckResult {
       }
     }
 
-    const emptyLedger = {
-      pricedEvents: [],
-      overall: emptyBreakdown(),
-      byFeature: {},
-      byModel: {},
-      outlierRuns: [],
-    };
+    const emptyLedger = emptyLedgerAggregation();
 
     const scanBefore = scanRepository(beforeDir, { includeTests: true });
     const scanAfter = scanRepository(afterDir, { includeTests: true });
-    const beforeFindings = runDetectors(scanBefore, emptyLedger, [], catalog, 14);
-    const afterFindings = runDetectors(scanAfter, emptyLedger, [], catalog, 14);
+    const beforeOut = runDetectorsDetailed(scanBefore, emptyLedger, [], catalog, 14);
+    const afterOut = runDetectorsDetailed(scanAfter, emptyLedger, [], catalog, 14);
+    const beforeFindings = [...beforeOut.findings, ...beforeOut.ledgerHealthIssues];
+    const afterFindings = [...afterOut.findings, ...afterOut.ledgerHealthIssues];
 
     // Group findings by line-insensitive fingerprint
     const beforeBuckets = new Map<string, Finding[]>();

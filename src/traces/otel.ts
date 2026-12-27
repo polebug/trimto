@@ -141,14 +141,22 @@ export function parseOtelJson(
         const startMs = parseTimestampMs(span.startTimeUnixNano);
         const endMs = span.endTimeUnixNano ? parseTimestampMs(span.endTimeUnixNano) : undefined;
         const resultStr = typeof attrs["ai.toolCall.result"] === "string" ? attrs["ai.toolCall.result"] : undefined;
+        const isErr =
+          span.status?.code === 2 ||
+          span.status?.code === "STATUS_CODE_ERROR" ||
+          attrs["ai.toolCall.isError"] === true ||
+          attrs["mcp.tool.isError"] === true;
         toolEvents.push({
           timestampMs: startMs,
           traceId: span.traceId,
           functionId: typeof attrs["ai.telemetry.functionId"] === "string" ? attrs["ai.telemetry.functionId"] : undefined,
+          toolCallId: typeof attrs["ai.toolCall.id"] === "string" ? attrs["ai.toolCall.id"] : undefined,
           toolName,
+          argsHash: typeof attrs["ai.toolCall.args"] === "string" ? attrs["ai.toolCall.args"].slice(0, 120) : undefined,
+          errorCode: isErr && typeof span.status?.message === "string" ? span.status.message : undefined,
           durationMs: endMs !== undefined ? Math.max(0, endMs - startMs) : undefined,
           outputBytes: resultStr ? Buffer.byteLength(resultStr, "utf8") : undefined,
-          status: span.status?.code === 2 || span.status?.code === "STATUS_CODE_ERROR" ? "error" : "ok",
+          status: isErr ? "error" : "ok",
         });
       }
       continue;
@@ -183,6 +191,8 @@ export function parseOtelJson(
     const ev = normalizeLlmRecord(
       {
         eventId: span.spanId ?? `otel-${i + 1}`,
+        providerRequestId:
+          typeof attrs["gen_ai.response.id"] === "string" ? attrs["gen_ai.response.id"] : undefined,
         timestampMs: startMs,
         traceId: span.traceId,
         sessionId:
@@ -207,10 +217,22 @@ export function parseOtelJson(
           attrs["gen_ai.usage.cache_read.input_tokens"] ?? attrs["ai.usage.cachedInputTokens"],
         ),
         cacheWriteTotalTokens: parseNumber(attrs["gen_ai.usage.cache_creation.input_tokens"]),
+        cacheWriteShortTokens: parseNumber(attrs["gen_ai.usage.cache_creation.ephemeral_5m_input_tokens"]),
+        cacheWriteLongTokens: parseNumber(attrs["gen_ai.usage.cache_creation.ephemeral_1h_input_tokens"]),
         outputTokens: outputTok,
         reasoningTokens: parseNumber(
           attrs["gen_ai.usage.reasoning_tokens"] ?? attrs["ai.usage.reasoningTokens"],
         ),
+        billingModeRaw:
+          typeof attrs["ai.telemetry.metadata.billingMode"] === "string"
+            ? attrs["ai.telemetry.metadata.billingMode"]
+            : undefined,
+        deploymentId:
+          typeof attrs["service.version"] === "string"
+            ? attrs["service.version"]
+            : typeof attrs["deployment.id"] === "string"
+              ? attrs["deployment.id"]
+              : undefined,
         durationMs: endMs !== undefined ? Math.max(0, endMs - startMs) : undefined,
         statusRaw: isErr ? "error" : String(attrs["gen_ai.response.finish_reasons"] ?? attrs["ai.response.finishReason"] ?? "ok"),
         reportedCostUsd: parseNumber(attrs["gen_ai.usage.cost"] ?? attrs["ai.usage.costUsd"]),

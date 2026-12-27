@@ -3,7 +3,9 @@ import {
   type BucketBreakdown,
   type CanonicalLlmEvent,
   type CostBucketsMicroUsd,
+  type LedgerHealthSummary,
   type OutlierRunSummary,
+  type SteadyStateSummary,
   type TokenTotals,
   known,
   unavailable,
@@ -20,6 +22,8 @@ export interface LedgerAggregation {
   readonly byFeature: Record<string, BucketBreakdown>;
   readonly byModel: Record<string, BucketBreakdown>;
   readonly outlierRuns: OutlierRunSummary[];
+  readonly ledgerHealth: Omit<LedgerHealthSummary, "uninstrumentedCallsites" | "totalCallsites" | "issues">;
+  readonly steadyState: SteadyStateSummary;
 }
 
 interface MutableBucket {
@@ -42,6 +46,7 @@ interface MutableBucket {
     longContextSurcharge: number;
     tierSurcharge: number;
     serverTool: number;
+    unallocated: number;
   };
   unpricedModels: Set<string>;
   errorCalls: number;
@@ -70,6 +75,7 @@ function createMutableBucket(): MutableBucket {
       longContextSurcharge: 0,
       tierSurcharge: 0,
       serverTool: 0,
+      unallocated: 0,
     },
     unpricedModels: new Set<string>(),
     errorCalls: 0,
@@ -94,17 +100,20 @@ function addEventToBucket(b: MutableBucket, pe: PricedLlmEvent): void {
     b.durationCount += 1;
   }
 
-  if (priced.costMicroUsd.kind === "known") {
+  if (priced.cashCostMicroUsd.kind === "known") {
     b.hasPriced = true;
-    b.costMicroUsd += priced.costMicroUsd.value;
-    b.buckets.uncachedInput += priced.buckets.uncachedInput;
-    b.buckets.cacheRead += priced.buckets.cacheRead;
-    b.buckets.cacheWriteShort += priced.buckets.cacheWriteShort;
-    b.buckets.cacheWriteLong += priced.buckets.cacheWriteLong;
-    b.buckets.output += priced.buckets.output;
-    b.buckets.longContextSurcharge += priced.buckets.longContextSurcharge;
-    b.buckets.tierSurcharge += priced.buckets.tierSurcharge;
-    b.buckets.serverTool += priced.buckets.serverTool;
+    b.costMicroUsd += priced.cashCostMicroUsd.value;
+    if (priced.priceSource !== "subscription") {
+      b.buckets.uncachedInput += priced.buckets.uncachedInput;
+      b.buckets.cacheRead += priced.buckets.cacheRead;
+      b.buckets.cacheWriteShort += priced.buckets.cacheWriteShort;
+      b.buckets.cacheWriteLong += priced.buckets.cacheWriteLong;
+      b.buckets.output += priced.buckets.output;
+      b.buckets.longContextSurcharge += priced.buckets.longContextSurcharge;
+      b.buckets.tierSurcharge += priced.buckets.tierSurcharge;
+      b.buckets.serverTool += priced.buckets.serverTool;
+      b.buckets.unallocated += priced.buckets.unallocated ?? 0;
+    }
   } else {
     b.unpricedModels.add(event.modelId || "unknown");
   }
@@ -158,7 +167,29 @@ export function buildLedger(
   events: CanonicalLlmEvent[],
   catalog: PriceCatalog,
 ): LedgerAggregation {
-  const pricedEvents: PricedLlmEvent[] = events.map((event) => ({
+  // L0-02: Deduplicate duplicate telemetry events sharing providerRequestId (+ iterationIndex)
+  const seenProviderReq = new Set<string>();
+  const dedupedEvents: CanonicalLlmEvent[] = [];
+  let duplicateTelemetryEvents = 0;
+  let duplicateTelemetrySpendMicroUsd = 0;
+
+  for (const ev of events) {
+    if (ev.providerRequestId) {
+      const reqKey = `${ev.providerRequestId}::${ev.iterationIndex ?? 0}`;
+      if (seenProviderReq.has(reqKey)) {
+        duplicateTelemetryEvents += 1;
+        const dupPriced = priceEvent(ev, catalog);
+        if (dupPriced.cashCostMicroUsd.kind === "known") {
+          duplicateTelemetrySpendMicroUsd += dupPriced.cashCostMicroUsd.value;
+        }
+        continue;
+      }
+      seenProviderReq.add(reqKey);
+    }
+    dedupedEvents.push(ev);
+  }
+
+  const pricedEvents: PricedLlmEvent[] = dedupedEvents.map((event) => ({
     event,
     priced: priceEvent(event, catalog),
   }));
@@ -166,6 +197,11 @@ export function buildLedger(
   const overallMut = createMutableBucket();
   const byFeatureMut = new Map<string, MutableBucket>();
   const byModelMut = new Map<string, MutableBucket>();
+  const pricingUnknownReportedModels = new Set<string>();
+  let nonCashSubscriptionCalls = 0;
+  let missingUsageFieldCalls = 0;
+  let eligibleReadSum = 0;
+  let eligibleTotalSum = 0;
 
   interface RunAcc {
     traceId: string;
@@ -183,7 +219,27 @@ export function buildLedger(
   }
   const byRun = new Map<string, RunAcc>();
 
+  let minTs = Number.POSITIVE_INFINITY;
+  let maxTs = 0;
+
   for (const pe of pricedEvents) {
+    if (pe.event.timestampMs < minTs) minTs = pe.event.timestampMs;
+    if (pe.event.timestampMs > maxTs) maxTs = pe.event.timestampMs;
+
+    if (pe.priced.priceSource === "subscription") {
+      nonCashSubscriptionCalls += 1;
+    }
+    if (pe.priced.pricingUnknown && pe.priced.priceSource === "reported") {
+      pricingUnknownReportedModels.add(pe.event.modelId || "unknown");
+    }
+    if (pe.event.usageCompleteness === "missing" || pe.event.usageCompleteness === "partial") {
+      missingUsageFieldCalls += 1;
+    }
+    if (pe.event.eligiblePrefixTokens !== undefined && pe.event.eligiblePrefixTokens > 0) {
+      eligibleReadSum += Math.min(pe.event.cacheReadTokens, pe.event.eligiblePrefixTokens);
+      eligibleTotalSum += pe.event.eligiblePrefixTokens;
+    }
+
     addEventToBucket(overallMut, pe);
 
     const fKey = featureKeyOf(pe.event);
@@ -225,9 +281,9 @@ export function buildLedger(
     r.steps += 1;
     r.peakInputTokens = Math.max(r.peakInputTokens, pe.event.totalInputTokens);
     r.totalTokens += pe.event.totalInputTokens + pe.event.outputTokens;
-    if (pe.priced.costMicroUsd.kind === "known") {
+    if (pe.priced.cashCostMicroUsd.kind === "known") {
       r.hasPriced = true;
-      r.costMicroUsd += pe.priced.costMicroUsd.value;
+      r.costMicroUsd += pe.priced.cashCostMicroUsd.value;
     }
     if (pe.priced.appliedLongContextCliff) r.hasCliff = true;
     if (pe.event.status !== "ok") r.errorSteps += 1;
@@ -239,6 +295,41 @@ export function buildLedger(
   const byModel: Record<string, BucketBreakdown> = {};
   for (const [k, v] of byModelMut) byModel[k] = finalizeBucket(v);
 
+  const overall = finalizeBucket(overallMut);
+
+  // Separate full observation window vs recent steady-state run rate (last 2 days when span >= 3d)
+  const spanDays =
+    pricedEvents.length > 0 && Number.isFinite(minTs) && maxTs >= minTs
+      ? Math.max(1 / 24, (maxTs - minTs) / 86_400_000)
+      : 0;
+  const recentWindowDays = spanDays >= 3 ? 2 : Math.max(1 / 24, spanDays);
+  const recentCutoff = maxTs - recentWindowDays * 86_400_000;
+  let recentCostMicro = 0;
+  let recentHasPriced = false;
+  for (const pe of pricedEvents) {
+    if (pe.event.timestampMs >= recentCutoff && pe.priced.cashCostMicroUsd.kind === "known") {
+      recentCostMicro += pe.priced.cashCostMicroUsd.value;
+      recentHasPriced = true;
+    }
+  }
+
+  const steadyState: SteadyStateSummary = {
+    recentDays: Math.round(recentWindowDays * 10) / 10,
+    windowDailySpendMicroUsd:
+      overall.costMicroUsd.kind === "known" && spanDays > 0
+        ? known(Math.round(overall.costMicroUsd.value / Math.max(1, spanDays)))
+        : unavailable("no_runtime_traces"),
+    recentDailySpendMicroUsd:
+      recentHasPriced && recentWindowDays > 0
+        ? known(Math.round(recentCostMicro / Math.max(1, recentWindowDays)))
+        : unavailable("no_runtime_traces"),
+    subscriptionCallsExcluded: nonCashSubscriptionCalls,
+    eligibleCacheHitRate:
+      eligibleTotalSum > 0
+        ? known(eligibleReadSum / eligibleTotalSum)
+        : unavailable("no_eligible_prefix_data"),
+  };
+
   const outlierRuns: OutlierRunSummary[] = Array.from(byRun.values())
     .sort((a, b) => {
       if (b.costMicroUsd !== a.costMicroUsd) return b.costMicroUsd - a.costMicroUsd;
@@ -249,7 +340,7 @@ export function buildLedger(
       const fBucket = byFeature[r.feature];
       const fCost = fBucket?.costMicroUsd.kind === "known" ? fBucket.costMicroUsd.value : 0;
       const flags: string[] = [];
-      if (r.steps >= 15) flags.push("RUNAWAY_STEPS");
+      if (r.steps >= 15) flags.push("HIGH_STEPS");
       if (r.hasCliff) flags.push("LONG_CTX_CLIFF");
       if (r.errorSteps >= 2) flags.push("RETRIES");
       return {
@@ -269,9 +360,18 @@ export function buildLedger(
 
   return {
     pricedEvents,
-    overall: finalizeBucket(overallMut),
+    overall,
     byFeature,
     byModel,
     outlierRuns,
+    ledgerHealth: {
+      duplicateTelemetryEvents,
+      duplicateTelemetrySpendMicroUsd,
+      unpricedModels: overall.unpricedModels,
+      pricingUnknownWithReportedCostModels: Array.from(pricingUnknownReportedModels).sort(),
+      nonCashSubscriptionCalls,
+      missingUsageFieldCalls,
+    },
+    steadyState,
   };
 }

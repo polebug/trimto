@@ -54,6 +54,8 @@ const MODEL_WRAPPER_NAMES = new Set([
   "languageModel",
 ]);
 
+const OFFLINE_PATH_RE = /(?:^|\/)(?:crons?|workers?|jobs?|scripts?|backfill|pipelines?|batch|evals?|nightly)\b/i;
+
 function scriptKindFor(file: string): ts.ScriptKind {
   if (file.endsWith(".tsx")) return ts.ScriptKind.TSX;
   if (file.endsWith(".jsx")) return ts.ScriptKind.JSX;
@@ -85,7 +87,14 @@ function literalString(node: ts.Expression | undefined): string | undefined {
 
 function literalNumber(node: ts.Expression | undefined): number | undefined {
   if (!node) return undefined;
-  if (ts.isNumericLiteral(node)) return Number(node.text);
+  if (ts.isNumericLiteral(node)) {
+    const val = Number(node.text.replaceAll("_", ""));
+    return Number.isFinite(val) ? val : undefined;
+  }
+  if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken) {
+    const inner = literalNumber(node.operand);
+    return inner !== undefined ? -inner : undefined;
+  }
   if (ts.isParenthesizedExpression(node)) return literalNumber(node.expression);
   if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
     return literalNumber(node.expression);
@@ -93,20 +102,112 @@ function literalNumber(node: ts.Expression | undefined): number | undefined {
   return undefined;
 }
 
-function getProp(obj: ts.ObjectLiteralExpression, names: string[]): ts.Expression | undefined {
-  for (const prop of obj.properties) {
+function literalBoolean(node: ts.Expression | undefined): boolean | undefined {
+  if (!node) return undefined;
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isParenthesizedExpression(node)) return literalBoolean(node.expression);
+  if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+    return literalBoolean(node.expression);
+  }
+  return undefined;
+}
+
+function propNameOf(prop: ts.ObjectLiteralElementLike): string {
+  if (ts.isPropertyAssignment(prop)) {
+    if (ts.isIdentifier(prop.name)) return prop.name.text;
+    if (ts.isStringLiteral(prop.name)) return prop.name.text;
+  } else if (ts.isShorthandPropertyAssignment(prop)) {
+    return prop.name.text;
+  }
+  return "";
+}
+
+function getProp(
+  obj: ts.ObjectLiteralExpression | undefined,
+  names: string[],
+  resolveExpr?: (e: ts.Expression | undefined, depth?: number) => ts.Expression | undefined,
+  depth = 0,
+): ts.Expression | undefined {
+  if (!obj || depth > 3) return undefined;
+  // Walk backwards so later properties/spreads override earlier ones (JS object semantics)
+  for (let i = obj.properties.length - 1; i >= 0; i--) {
+    const prop = obj.properties[i];
     if (ts.isPropertyAssignment(prop)) {
-      const pname = ts.isIdentifier(prop.name)
-        ? prop.name.text
-        : ts.isStringLiteral(prop.name)
-          ? prop.name.text
-          : "";
-      if (names.includes(pname)) return prop.initializer;
+      if (names.includes(propNameOf(prop))) return prop.initializer;
     } else if (ts.isShorthandPropertyAssignment(prop)) {
       if (names.includes(prop.name.text)) return prop.name;
+    } else if (ts.isSpreadAssignment(prop) && resolveExpr) {
+      const spreadTarget = resolveExpr(prop.expression, 0);
+      if (spreadTarget && ts.isObjectLiteralExpression(spreadTarget)) {
+        const hit = getProp(spreadTarget, names, resolveExpr, depth + 1);
+        if (hit) return hit;
+      }
     }
   }
   return undefined;
+}
+
+/** Recursively walks an AST subtree to find property assignments by name (ignores comments/strings!). */
+function findNestedProp(
+  root: ts.Node | undefined,
+  names: Set<string>,
+  resolveExpr?: (e: ts.Expression | undefined, depth?: number) => ts.Expression | undefined,
+  maxDepth = 12,
+): ts.Expression | undefined {
+  if (!root || maxDepth <= 0) return undefined;
+  let found: ts.Expression | undefined;
+  const walk = (n: ts.Node, d: number) => {
+    if (found || d <= 0) return;
+    if (ts.isPropertyAssignment(n) && names.has(propNameOf(n))) {
+      found = n.initializer;
+      return;
+    }
+    if (ts.isShorthandPropertyAssignment(n) && names.has(n.name.text)) {
+      found = n.name;
+      return;
+    }
+    if (ts.isSpreadAssignment(n) && resolveExpr) {
+      const target = resolveExpr(n.expression, 0);
+      if (target) walk(target, d - 1);
+      return;
+    }
+    ts.forEachChild(n, (c) => walk(c, d - 1));
+  };
+  walk(root, maxDepth);
+  return found;
+}
+
+/** Checks AST (never comments!) for active deferred tool loading or code-mode usage. */
+function astHasDeferredOrCodeMode(node: ts.Node, importedModules: Set<string>): {
+  deferred: boolean;
+  codeMode: boolean;
+} {
+  let deferred = false;
+  let codeMode = Array.from(importedModules).some((m) => m.includes("code-mode"));
+
+  const walk = (n: ts.Node) => {
+    if (ts.isCallExpression(n)) {
+      const callee = ts.isIdentifier(n.expression)
+        ? n.expression.text
+        : ts.isPropertyAccessExpression(n.expression)
+          ? n.expression.name.text
+          : "";
+      if (/^(?:toolSearch|deferred|findTools|discoverTools)$/i.test(callee)) deferred = true;
+      if (/^(?:forCodeMode|createCodeTool|codeMode)$/i.test(callee)) codeMode = true;
+    } else if (ts.isPropertyAssignment(n)) {
+      const pName = propNameOf(n);
+      if (pName === "defer_loading" || pName === "deferLoading") {
+        // Explicit `defer_loading: false` does NOT enable deferred loading!
+        if (literalBoolean(n.initializer) !== false) deferred = true;
+      } else if (pName === "experimental_toolCallers" || pName === "allowed_callers") {
+        codeMode = true;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return { deferred, codeMode };
 }
 
 /** Collects exported prompt constants & builder functions across a repo for 1-hop prompt resolution. */
@@ -120,13 +221,10 @@ export function extractExportedPromptsFromTs(
   } catch {
     return [];
   }
-  // Fast pre-filter: skip files unlikely to define prompt strings/functions
   if (!/prompt|instruction|system/i.test(text)) return [];
   const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.Latest, true, scriptKindFor(relPath));
   const defs: ExportedPromptDef[] = [];
 
-  // Collect top-level string constants so array-joined builders like `[HARNESS, ORCHESTRATOR, tail].join(...)`
-  // resolve true prefix sizes rather than treating `HARNESS` as a 7-char identifier.
   const localStringConsts = new Map<string, string>();
   const rawConstText = (expr: ts.Expression): string | undefined => {
     if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) return expr.text;
@@ -254,6 +352,57 @@ export function extractExportedPromptsFromTs(
   return defs;
 }
 
+function hasPrettyJsonStringify(node: ts.Node | undefined): boolean {
+  if (!node) return false;
+  let found = false;
+  const walk = (n: ts.Node) => {
+    if (found) return;
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      n.expression.expression.text === "JSON" &&
+      n.expression.name.text === "stringify" &&
+      n.arguments.length >= 3
+    ) {
+      const spaceArg = n.arguments[2];
+      const num = literalNumber(spaceArg);
+      const str = literalString(spaceArg);
+      if ((num !== undefined && num > 0) || (str !== undefined && str.length > 0)) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return found;
+}
+
+function hasRawJsonStringifyWithoutCap(node: ts.Node | undefined, sf: ts.SourceFile): boolean {
+  if (!node) return false;
+  let found = false;
+  const walk = (n: ts.Node) => {
+    if (found) return;
+    if (
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      n.expression.expression.text === "JSON" &&
+      n.expression.name.text === "stringify"
+    ) {
+      const parentText = n.parent ? n.parent.getText(sf) : n.getText(sf);
+      if (!/\.slice\s*\(|\.substring\s*\(|truncate|maxLen|maxChars/i.test(parentText)) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return found;
+}
+
 export function scanTsFile(
   absPath: string,
   relPath: string,
@@ -266,9 +415,9 @@ export function scanTsFile(
     return { callsites: [], unboundedToolHandlers: [] };
   }
 
-  // Fast lexical skip: only parse files referencing any LLM SDK or tool pattern
+  // Fast lexical skip: includes standalone embed(...) and .parse(...)
   if (
-    !/generateText|streamText|generateObject|streamObject|ToolLoopAgent|Experimental_Agent|completions\.create|responses\.create|messages\.create|messages\.stream|generateContent|embedMany|\btool\s*\(/.test(
+    !/generateText|streamText|generateObject|streamObject|ToolLoopAgent|Experimental_Agent|completions\.create|completions\.parse|responses\.create|responses\.parse|messages\.create|messages\.stream|generateContent|\bembed(?:Many)?\s*\(|\btool\s*\(/.test(
       sourceText,
     )
   ) {
@@ -283,7 +432,6 @@ export function scanTsFile(
     scriptKindFor(relPath),
   );
 
-  // Collect imported modules to guard against non-LLM function name collisions
   const importedModules = new Set<string>();
   for (const stmt of sf.statements) {
     if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
@@ -293,156 +441,58 @@ export function scanTsFile(
   const hasVercelAiImport = Array.from(importedModules).some(
     (m) => m === "ai" || m.startsWith("@ai-sdk/"),
   );
-  const fileUsesCodeMode =
-    Array.from(importedModules).some((m) => m.includes("code-mode")) ||
-    /\b(?:forCodeMode|createCodeTool|toolSearch|defer_loading|deferred\s*\()/i.test(sourceText);
 
-  // Collect file-scoped const initializers for identifier resolution
-  const constExprs = new Map<string, ts.Expression>();
+  // Scoped variable binding lookup: tracks top-level + enclosing block declarations cleanly
+  const topConstExprs = new Map<string, ts.Expression>();
   const localFunctions = new Map<string, ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression>();
-  const collectDecls = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      if (!constExprs.has(node.name.text)) {
-        constExprs.set(node.name.text, node.initializer);
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) {
+          topConstExprs.set(decl.name.text, decl.initializer);
+          if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
+            localFunctions.set(decl.name.text, decl.initializer);
+          }
+        }
       }
-      if (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) {
-        localFunctions.set(node.name.text, node.initializer);
-      }
-    } else if (ts.isFunctionDeclaration(node) && node.name) {
-      localFunctions.set(node.name.text, node);
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      localFunctions.set(stmt.name.text, stmt);
     }
-    ts.forEachChild(node, collectDecls);
-  };
-  collectDecls(sf);
+  }
 
-  const resolveExpr = (expr: ts.Expression | undefined, depth = 0): ts.Expression | undefined => {
-    if (!expr || depth > 4) return expr;
-    if (ts.isIdentifier(expr) && constExprs.has(expr.text)) {
-      return resolveExpr(constExprs.get(expr.text), depth + 1);
-    }
-    if (ts.isParenthesizedExpression(expr)) return resolveExpr(expr.expression, depth + 1);
+  const resolveExprInScope = (
+    expr: ts.Expression | undefined,
+    ancestors: ts.Node[],
+    depth = 0,
+  ): ts.Expression | undefined => {
+    if (!expr || depth > 5) return expr;
+    if (ts.isParenthesizedExpression(expr)) return resolveExprInScope(expr.expression, ancestors, depth + 1);
     if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
-      return resolveExpr(expr.expression, depth + 1);
+      return resolveExprInScope(expr.expression, ancestors, depth + 1);
+    }
+    if (ts.isIdentifier(expr)) {
+      const name = expr.text;
+      // Check nearest enclosing blocks first for lexical shadowing safety
+      for (let i = ancestors.length - 1; i >= 0; i--) {
+        const anc = ancestors[i];
+        if (ts.isBlock(anc)) {
+          for (const st of anc.statements) {
+            if (ts.isVariableStatement(st)) {
+              for (const d of st.declarationList.declarations) {
+                if (ts.isIdentifier(d.name) && d.name.text === name && d.initializer && d.initializer !== expr) {
+                  return resolveExprInScope(d.initializer, ancestors.slice(0, i), depth + 1);
+                }
+              }
+            }
+          }
+        }
+      }
+      if (topConstExprs.has(name)) {
+        const init = topConstExprs.get(name)!;
+        if (init !== expr) return resolveExprInScope(init, [], depth + 1);
+      }
     }
     return expr;
-  };
-
-  const resolveModelAndSurface = (
-    expr: ts.Expression | undefined,
-  ): { modelId?: string; surface?: string; raw?: string } => {
-    const resolved = resolveExpr(expr);
-    if (!resolved) return {};
-    const raw = resolved.getText(sf).slice(0, 120);
-    const lit = literalString(resolved);
-    if (lit) return { modelId: lit, raw };
-    if (ts.isCallExpression(resolved)) {
-      const callee = ts.isIdentifier(resolved.expression)
-        ? resolved.expression.text
-        : ts.isPropertyAccessExpression(resolved.expression)
-          ? resolved.expression.name.text
-          : "";
-      if (MODEL_WRAPPER_NAMES.has(callee) || /model|gateway|chat|provider|surface|tag/i.test(callee)) {
-        const arg0 = literalString(resolveExpr(resolved.arguments[0]));
-        const arg1 = literalString(resolveExpr(resolved.arguments[1]));
-        if (arg0 && (MODEL_WRAPPER_NAMES.has(callee) || LOOKS_LIKE_MODEL_RE.test(arg0))) {
-          return { modelId: arg0, surface: arg1, raw };
-        }
-        if (arg0 && !LOOKS_LIKE_MODEL_RE.test(arg0)) {
-          return { surface: arg0, raw };
-        }
-        // e.g. wrapModel(gateway.chat('openai/gpt-5'), 'assistant')
-        if (resolved.arguments[0]) {
-          const inner = resolveModelAndSurface(resolved.arguments[0]);
-          return {
-            modelId: inner.modelId,
-            surface: arg1 ?? inner.surface,
-            raw,
-          };
-        }
-      }
-    }
-    return { raw };
-  };
-
-  const resolveNumber = (expr: ts.Expression | undefined): number | undefined => {
-    const resolved = resolveExpr(expr);
-    if (!resolved) return undefined;
-    return literalNumber(resolved);
-  };
-
-  const resolveString = (expr: ts.Expression | undefined): string | undefined => {
-    const resolved = resolveExpr(expr);
-    if (!resolved) return undefined;
-    return literalString(resolved);
-  };
-
-  const resolvePrompt = (
-    expr: ts.Expression | undefined,
-    hasExplicitCacheControl: boolean,
-  ): PromptAnalysis | undefined => {
-    if (!expr) return undefined;
-    const resolved = resolveExpr(expr);
-    if (!resolved) return undefined;
-
-    if (ts.isStringLiteral(resolved) || ts.isNoSubstitutionTemplateLiteral(resolved)) {
-      return analyzePromptText(resolved.text, {
-        sourceFile: relPath,
-        sourceLine: lineOf(sf, resolved),
-        hasExplicitCacheControl,
-      });
-    }
-    if (ts.isTemplateExpression(resolved)) {
-      return analyzePromptText(resolved.getText(sf).slice(1, -1), {
-        sourceFile: relPath,
-        sourceLine: lineOf(sf, resolved),
-        hasExplicitCacheControl,
-      });
-    }
-    if (ts.isCallExpression(resolved)) {
-      const fnName = ts.isIdentifier(resolved.expression)
-        ? resolved.expression.text
-        : ts.isPropertyAccessExpression(resolved.expression)
-          ? resolved.expression.name.text
-          : "";
-      const ext = exportedPrompts.get(fnName);
-      if (ext) {
-        return analyzePromptText(ext.rawText, {
-          sourceFile: ext.file,
-          sourceLine: ext.line,
-          hasExplicitCacheControl,
-          extraDynamicVars: ext.paramNames,
-        });
-      }
-      // Check if local function returns a template string
-      const localFn = localFunctions.get(fnName);
-      if (localFn && localFn.body) {
-        const bodyText = localFn.body.getText(sf);
-        const paramNames = localFn.parameters
-          .flatMap((p) =>
-            ts.isIdentifier(p.name)
-              ? [p.name.text]
-              : ts.isObjectBindingPattern(p.name)
-                ? p.name.elements.map((e) => (ts.isIdentifier(e.name) ? e.name.text : "")).filter(Boolean)
-                : [],
-          );
-        return analyzePromptText(bodyText, {
-          sourceFile: relPath,
-          sourceLine: lineOf(sf, localFn),
-          hasExplicitCacheControl,
-          extraDynamicVars: paramNames,
-        });
-      }
-      // Dynamic prompt builder with dynamic args (e.g., getPrompt({ tenantId, userId }))
-      const argText = resolved.arguments.map((a) => a.getText(sf)).join(" ");
-      if (/brandId|storeId|userId|tenantId|sellerId|now|date|Date\.now/i.test(argText)) {
-        return analyzePromptText(`// dynamic prompt builder: ${fnName}(${argText})`, {
-          sourceFile: relPath,
-          sourceLine: lineOf(sf, resolved),
-          hasExplicitCacheControl,
-        });
-      }
-    }
-    return undefined;
   };
 
   const callsites: CodeCallsite[] = [];
@@ -489,43 +539,182 @@ export function scanTsFile(
     return undefined;
   };
 
+  const ancestors: ts.Node[] = [];
+
+  const resolveExpr = (expr: ts.Expression | undefined, depth = 0) =>
+    resolveExprInScope(expr, ancestors, depth);
+
+  const resolveModelAndSurface = (
+    expr: ts.Expression | undefined,
+  ): { modelId?: string; surface?: string; raw?: string } => {
+    const resolved = resolveExpr(expr);
+    if (!resolved) return {};
+    const raw = resolved.getText(sf).slice(0, 120);
+    const lit = literalString(resolved);
+    if (lit) return { modelId: lit, raw };
+    if (ts.isCallExpression(resolved)) {
+      const callee = ts.isIdentifier(resolved.expression)
+        ? resolved.expression.text
+        : ts.isPropertyAccessExpression(resolved.expression)
+          ? resolved.expression.name.text
+          : "";
+      if (MODEL_WRAPPER_NAMES.has(callee) || /model|gateway|chat|provider|surface|tag/i.test(callee)) {
+        const arg0 = literalString(resolveExpr(resolved.arguments[0]));
+        const arg1 = literalString(resolveExpr(resolved.arguments[1]));
+        if (arg0 && (MODEL_WRAPPER_NAMES.has(callee) || LOOKS_LIKE_MODEL_RE.test(arg0))) {
+          return { modelId: arg0, surface: arg1, raw };
+        }
+        if (arg0 && !LOOKS_LIKE_MODEL_RE.test(arg0)) {
+          return { surface: arg0, raw };
+        }
+        if (resolved.arguments[0]) {
+          const inner = resolveModelAndSurface(resolved.arguments[0]);
+          return {
+            modelId: inner.modelId,
+            surface: arg1 ?? inner.surface,
+            raw,
+          };
+        }
+      }
+    }
+    return { raw };
+  };
+
+  const resolveNumber = (expr: ts.Expression | undefined): number | undefined => {
+    const resolved = resolveExpr(expr);
+    return resolved ? literalNumber(resolved) : undefined;
+  };
+
+  const resolveString = (expr: ts.Expression | undefined): string | undefined => {
+    const resolved = resolveExpr(expr);
+    return resolved ? literalString(resolved) : undefined;
+  };
+
+  const resolvePrompt = (
+    expr: ts.Expression | undefined,
+    hasExplicitCacheControl: boolean,
+  ): PromptAnalysis | undefined => {
+    if (!expr) return undefined;
+    const resolved = resolveExpr(expr);
+    if (!resolved) return undefined;
+
+    if (ts.isStringLiteral(resolved) || ts.isNoSubstitutionTemplateLiteral(resolved)) {
+      return analyzePromptText(resolved.text, {
+        sourceFile: relPath,
+        sourceLine: lineOf(sf, resolved),
+        hasExplicitCacheControl,
+      });
+    }
+    if (ts.isTemplateExpression(resolved)) {
+      return analyzePromptText(resolved.getText(sf).slice(1, -1), {
+        sourceFile: relPath,
+        sourceLine: lineOf(sf, resolved),
+        hasExplicitCacheControl,
+      });
+    }
+    if (ts.isArrayLiteralExpression(resolved)) {
+      // Anthropic content block array: system: [{ type: 'text', text: '...', cache_control: ... }]
+      const parts: string[] = [];
+      for (const el of resolved.elements) {
+        const elRes = resolveExpr(el as ts.Expression);
+        if (elRes && ts.isObjectLiteralExpression(elRes)) {
+          const txt = resolveString(getProp(elRes, ["text"], resolveExpr));
+          if (txt) parts.push(txt);
+        } else if (elRes) {
+          const lit = literalString(elRes);
+          if (lit) parts.push(lit);
+        }
+      }
+      if (parts.length > 0) {
+        return analyzePromptText(parts.join("\n"), {
+          sourceFile: relPath,
+          sourceLine: lineOf(sf, resolved),
+          hasExplicitCacheControl,
+        });
+      }
+    }
+    if (ts.isCallExpression(resolved)) {
+      const fnName = ts.isIdentifier(resolved.expression)
+        ? resolved.expression.text
+        : ts.isPropertyAccessExpression(resolved.expression)
+          ? resolved.expression.name.text
+          : "";
+      const ext = exportedPrompts.get(fnName);
+      if (ext) {
+        return analyzePromptText(ext.rawText, {
+          sourceFile: ext.file,
+          sourceLine: ext.line,
+          hasExplicitCacheControl,
+          extraDynamicVars: ext.paramNames,
+        });
+      }
+      const localFn = localFunctions.get(fnName);
+      if (localFn && localFn.body) {
+        const bodyText = localFn.body.getText(sf);
+        const paramNames = localFn.parameters
+          .flatMap((p) =>
+            ts.isIdentifier(p.name)
+              ? [p.name.text]
+              : ts.isObjectBindingPattern(p.name)
+                ? p.name.elements.map((e) => (ts.isIdentifier(e.name) ? e.name.text : "")).filter(Boolean)
+                : [],
+          );
+        return analyzePromptText(bodyText, {
+          sourceFile: relPath,
+          sourceLine: lineOf(sf, localFn),
+          hasExplicitCacheControl,
+          extraDynamicVars: paramNames,
+        });
+      }
+      const argText = resolved.arguments.map((a) => a.getText(sf)).join(" ");
+      if (/brandId|storeId|userId|tenantId|sellerId|now|date|Date\.now/i.test(argText)) {
+        return analyzePromptText(`// dynamic prompt builder: ${fnName}(${argText})`, {
+          sourceFile: relPath,
+          sourceLine: lineOf(sf, resolved),
+          hasExplicitCacheControl,
+        });
+      }
+    }
+    return undefined;
+  };
+
   const detectCallSdk = (
     node: ts.CallExpression | ts.NewExpression,
   ): { sdk: SdkKind; operation: string; optionsObj?: ts.ObjectLiteralExpression } | null => {
+    const resolveOpts = (arg: ts.Expression | undefined): ts.ObjectLiteralExpression | undefined => {
+      const res = resolveExpr(arg);
+      return res && ts.isObjectLiteralExpression(res) ? res : undefined;
+    };
+
     if (ts.isNewExpression(node)) {
       const name = ts.isIdentifier(node.expression) ? node.expression.text : "";
       if (VERCEL_AI_CLASSES.has(name) && hasVercelAiImport) {
-        const arg0 = node.arguments?.[0];
         return {
           sdk: "vercel-ai-sdk",
           operation: name,
-          optionsObj: arg0 && ts.isObjectLiteralExpression(arg0) ? arg0 : undefined,
+          optionsObj: resolveOpts(node.arguments?.[0]),
         };
       }
       return null;
     }
 
-    // Direct function calls: generateText(...), streamText(...), ...
     if (ts.isIdentifier(node.expression)) {
       const name = node.expression.text;
       if (VERCEL_AI_FUNCS.has(name) && hasVercelAiImport) {
-        const arg0 = node.arguments[0];
         return {
           sdk: "vercel-ai-sdk",
           operation: name,
-          optionsObj: arg0 && ts.isObjectLiteralExpression(arg0) ? arg0 : undefined,
+          optionsObj: resolveOpts(node.arguments[0]),
         };
       }
       return null;
     }
 
-    // Member expression calls
     if (ts.isPropertyAccessExpression(node.expression)) {
       const full = node.expression.getText(sf);
-      const arg0 = node.arguments[0];
-      const optionsObj = arg0 && ts.isObjectLiteralExpression(arg0) ? arg0 : undefined;
+      const optionsObj = resolveOpts(node.arguments[0]);
 
-      if (/\.chat\.completions\.create$|\.beta\.chat\.completions\.parse$|\.responses\.create$/.test(full)) {
+      if (/\.chat\.completions\.(?:create|parse)$|\.beta\.chat\.completions\.parse$|\.responses\.(?:create|parse)$/.test(full)) {
         const op = full.split(".").slice(-3).join(".");
         return { sdk: "openai", operation: op, optionsObj };
       }
@@ -538,7 +727,9 @@ export function scanTsFile(
       }
       if (/\.models\.generateContent(?:Stream)?$|\.generateContent(?:Stream)?$/.test(full)) {
         if (
-          Array.from(importedModules).some((m) => m.includes("genai") || m.includes("vertexai") || m.includes("generative-ai"))
+          Array.from(importedModules).some(
+            (m) => m.includes("genai") || m.includes("vertexai") || m.includes("generative-ai"),
+          )
         ) {
           return {
             sdk: "google-genai",
@@ -551,9 +742,62 @@ export function scanTsFile(
     return null;
   };
 
-  const ancestors: ts.Node[] = [];
+  /** Check whether a tool's `execute` function actually returns the unbounded variable (not `{ ok: true }`). */
+  const toolExecuteReturnsUnboundedData = (execProp: ts.Expression): string | null => {
+    const execText = execProp.getText(sf);
+    if (/\.slice\s*\(|\.substring\s*\(|truncate|maxLen|maxChars|limit\s*\(/i.test(execText)) {
+      return null;
+    }
+
+    // Collect returned expression texts from AST `return` statements (or concise arrow body)
+    const returnedTexts: string[] = [];
+    if (ts.isArrowFunction(execProp) && !ts.isBlock(execProp.body)) {
+      returnedTexts.push(execProp.body.getText(sf));
+    } else {
+      const walkRet = (n: ts.Node) => {
+        if (ts.isReturnStatement(n) && n.expression) {
+          returnedTexts.push(n.expression.getText(sf));
+          return;
+        }
+        // Don't descend into nested helper functions
+        if (n !== execProp && (ts.isFunctionDeclaration(n) || ts.isArrowFunction(n) || ts.isFunctionExpression(n))) {
+          return;
+        }
+        ts.forEachChild(n, walkRet);
+      };
+      walkRet(execProp);
+    }
+
+    // If all returns are small status objects like `{ ok: true }` that don't reference fetched text/rows, skip!
+    const allReturnsTrivialStatus =
+      returnedTexts.length > 0 &&
+      returnedTexts.every((rt) => /^\{\s*(?:ok|success|status|written|saved)\s*:\s*(?:true|false|['"][^'"]+['"])\s*\}$/.test(rt.trim()));
+    if (allReturnsTrivialStatus) return null;
+
+    const isInternalMutator = /writeFile|return\s+write\s*\(|\bwrite\s*\(\s*absolutePath/i.test(execText);
+    if (/await\s+\w+\.text\s*\(\)/.test(execText)) {
+      // Ensure the variable assigned from .text() or .text() itself is returned
+      const varMatch = /(?:const|let)\s+(\w+)\s*=\s*await\s+\w+\.text\s*\(\)/.exec(execText);
+      if (varMatch && returnedTexts.length > 0 && !returnedTexts.some((rt) => new RegExp(`\\b${varMatch[1]}\\b`).test(rt))) {
+        return null;
+      }
+      return "Returns raw HTTP response `.text()` without size truncation or `toModelOutput` projection";
+    }
+    if (/readFileSync|readFile\s*\(/.test(execText) && !isInternalMutator) {
+      const varMatch = /(?:const|let)\s+(\w+)\s*=\s*(?:await\s+)?(?:fs\.)?readFile(?:Sync)?\s*\(/.exec(execText);
+      if (varMatch && returnedTexts.length > 0 && !returnedTexts.some((rt) => new RegExp(`\\b${varMatch[1]}\\b`).test(rt))) {
+        return null;
+      }
+      return "Returns full file content without line-range or byte cap";
+    }
+    if (/SELECT\s+\*/i.test(execText)) {
+      return "Executes `SELECT *` without column projection or row cap";
+    }
+    return null;
+  };
+
   const visit = (node: ts.Node) => {
-    // 1. Check tool() definitions with potentially unbounded outputs
+    // 1. Check tool() definitions with potentially unbounded outputs (exempt when `toModelOutput` is defined!)
     if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -562,29 +806,18 @@ export function scanTsFile(
       ts.isObjectLiteralExpression(node.arguments[0])
     ) {
       const obj = node.arguments[0];
-      const execProp = getProp(obj, ["execute"]);
-      if (execProp) {
-        const execText = execProp.getText(sf);
-        const hasTruncation = /\.slice\s*\(|\.substring\s*\(|truncate|maxLen|maxChars|limit\s*\(/i.test(execText);
-        if (!hasTruncation) {
-          let reason = "";
-          const isInternalMutator = /writeFile|return\s+write\s*\(|\bwrite\s*\(\s*absolutePath/i.test(execText);
-          if (/await\s+\w+\.text\s*\(\)/.test(execText)) {
-            reason = "Returns raw HTTP response `.text()` without size truncation";
-          } else if (/readFileSync|readFile\s*\(/.test(execText) && !isInternalMutator) {
-            reason = "Returns full file content without line-range or byte cap";
-          } else if (/SELECT\s+\*/i.test(execText)) {
-            reason = "Executes `SELECT *` without column projection or row cap";
-          }
-          if (reason) {
-            const enclosing = findEnclosingFunctionName(ancestors) ?? "anonymous_tool";
-            unboundedToolHandlers.push({
-              file: relPath,
-              line: lineOf(sf, node),
-              toolName: enclosing,
-              reason,
-            });
-          }
+      const hasModelProjection = Boolean(getProp(obj, ["toModelOutput", "experimental_toToolResultContent"], resolveExpr));
+      const execProp = getProp(obj, ["execute"], resolveExpr);
+      if (execProp && !hasModelProjection) {
+        const reason = toolExecuteReturnsUnboundedData(execProp);
+        if (reason) {
+          const enclosing = findEnclosingFunctionName(ancestors) ?? "anonymous_tool";
+          unboundedToolHandlers.push({
+            file: relPath,
+            line: lineOf(sf, node),
+            toolName: enclosing,
+            reason,
+          });
         }
       }
     }
@@ -596,130 +829,260 @@ export function scanTsFile(
         const opts = detected.optionsObj;
         const optsText = opts ? opts.getText(sf) : node.getText(sf);
 
-        const modelInfo = opts ? resolveModelAndSurface(getProp(opts, ["model"])) : {};
-        const maxTokensVal = opts
-          ? resolveNumber(getProp(opts, ["maxOutputTokens", "maxTokens", "max_tokens", "max_completion_tokens"]))
-          : undefined;
-        const maxRetriesVal = opts ? resolveNumber(getProp(opts, ["maxRetries"])) : undefined;
+        // Support Gemini nested `config: { ... }` object cleanly
+        const geminiConfigExpr = opts ? resolveExpr(getProp(opts, ["config", "generationConfig"], resolveExpr)) : undefined;
+        const geminiConfig =
+          geminiConfigExpr && ts.isObjectLiteralExpression(geminiConfigExpr) ? geminiConfigExpr : undefined;
 
-        // Reasoning / thinking config
-        const reasoningExpr = opts
-          ? getProp(opts, ["reasoning", "reasoningEffort", "reasoning_effort"])
-          : undefined;
-        const reasoningEffort =
-          resolveString(reasoningExpr) ??
-          (/reasoningEffort:\s*['"]([^'"]+)['"]/.exec(optsText)?.[1] ?? undefined);
-        const thinkingBudgetMatch = /budget_?[Tt]okens\s*:\s*(\d+)/.exec(optsText);
-        const thinkingBudgetTokens = thinkingBudgetMatch ? Number(thinkingBudgetMatch[1]) : undefined;
+        const modelInfo = opts ? resolveModelAndSurface(getProp(opts, ["model"], resolveExpr)) : {};
+        const maxTokensExpr =
+          getProp(
+            opts,
+            ["maxOutputTokens", "maxTokens", "max_tokens", "max_completion_tokens", "max_output_tokens"],
+            resolveExpr,
+          ) ?? getProp(geminiConfig, ["maxOutputTokens"], resolveExpr);
+        const maxTokensVal = resolveNumber(maxTokensExpr);
+        const hasMaxTokens = Boolean(maxTokensExpr);
 
-        // Step limit (AI SDK maxSteps or stopWhen: isStepCount(N) / stepCountIs(N))
-        let maxSteps = opts ? resolveNumber(getProp(opts, ["maxSteps"])) : undefined;
-        if (maxSteps === undefined && opts) {
-          const stopWhen = getProp(opts, ["stopWhen"]);
-          if (stopWhen && ts.isCallExpression(stopWhen)) {
-            maxSteps = resolveNumber(stopWhen.arguments[0]);
+        const maxRetriesVal = resolveNumber(getProp(opts, ["maxRetries"], resolveExpr));
+
+        // Reasoning / thinking config (AST-resolved, handles `reasoning: { effort: 'high' }` and `10_000`!)
+        let reasoningEffort: string | undefined;
+        const reasoningExpr = getProp(opts, ["reasoning", "reasoningEffort", "reasoning_effort"], resolveExpr);
+        if (reasoningExpr) {
+          const resolvedR = resolveExpr(reasoningExpr);
+          const strVal = resolvedR ? literalString(resolvedR) : undefined;
+          if (strVal) {
+            reasoningEffort = strVal;
+          } else if (resolvedR && ts.isObjectLiteralExpression(resolvedR)) {
+            reasoningEffort = resolveString(getProp(resolvedR, ["effort"], resolveExpr));
+          }
+        }
+        if (!reasoningEffort) {
+          const nestedEffort = findNestedProp(opts, new Set(["reasoningEffort", "reasoning_effort", "effort", "thinkingLevel"]), resolveExpr);
+          reasoningEffort = resolveString(nestedEffort);
+        }
+
+        const budgetProp = findNestedProp(
+          opts,
+          new Set(["budget_tokens", "budgetTokens", "thinkingBudget", "thinking_budget"]),
+          resolveExpr,
+        );
+        const thinkingBudgetTokens = resolveNumber(budgetProp);
+
+        // Step limit (AI SDK maxSteps or stopWhen: stepCountIs(N) / isStepCount(N))
+        let maxSteps = resolveNumber(getProp(opts, ["maxSteps"], resolveExpr));
+        const stopWhenExpr = getProp(opts, ["stopWhen"], resolveExpr);
+        let hasStepCap = maxSteps !== undefined || Boolean(stopWhenExpr);
+        if (maxSteps === undefined && stopWhenExpr && ts.isCallExpression(stopWhenExpr)) {
+          const stopFnName = ts.isIdentifier(stopWhenExpr.expression)
+            ? stopWhenExpr.expression.text
+            : ts.isPropertyAccessExpression(stopWhenExpr.expression)
+              ? stopWhenExpr.expression.name.text
+              : "";
+          if (/stepCount|isStepCount|maxSteps/i.test(stopFnName)) {
+            maxSteps = resolveNumber(stopWhenExpr.arguments[0]);
+            hasStepCap = true;
           }
         }
 
-        // Telemetry & functionId extraction
-        const telExpr = opts ? getProp(opts, ["telemetry", "experimental_telemetry"]) : undefined;
-        let hasTelemetry = Boolean(telExpr) || /\btelemetry\s*:|\bexperimental_telemetry\s*:/.test(optsText);
+        // Telemetry & functionId extraction (respects `isEnabled: false`!)
+        const telExpr = getProp(opts, ["telemetry", "experimental_telemetry"], resolveExpr);
+        let hasTelemetry = false;
         let functionId: string | undefined;
         let telemetryStripsMetadata = false;
 
         if (telExpr) {
-          const tText = telExpr.getText(sf);
-          const fnMatch = /functionId\s*:\s*['"`]([^'"`]+)['"`]/.exec(tText);
-          if (fnMatch) functionId = fnMatch[1];
-          else if (ts.isCallExpression(telExpr)) {
-            // e.g. buildTelemetryOptions(usage, 'feature.chat')
-            for (const a of telExpr.arguments) {
+          const resolvedTel = resolveExpr(telExpr);
+          if (resolvedTel && ts.isObjectLiteralExpression(resolvedTel)) {
+            const isEnabledVal = literalBoolean(getProp(resolvedTel, ["isEnabled"], resolveExpr));
+            hasTelemetry = isEnabledVal !== false;
+            functionId = resolveString(getProp(resolvedTel, ["functionId"], resolveExpr));
+            const recIn = literalBoolean(getProp(resolvedTel, ["recordInputs"], resolveExpr));
+            const recOut = literalBoolean(getProp(resolvedTel, ["recordOutputs"], resolveExpr));
+            if (recIn === false || recOut === false) telemetryStripsMetadata = true;
+          } else if (resolvedTel && ts.isCallExpression(resolvedTel)) {
+            hasTelemetry = true;
+            for (const a of resolvedTel.arguments) {
               const s = resolveString(a);
               if (s) {
                 functionId = s;
                 break;
               }
             }
-          }
-          if (/record(?:Inputs|Outputs)\s*:\s*false/.test(tText)) {
-            telemetryStripsMetadata = true;
-          }
-        }
-        // Also handle conditional spread telemetry helper calls (e.g. `...(usage ? { telemetry: makeTelemetry(usage, 'feature.chat') } : {})`)
-        if (!functionId) {
-          const spreadTel = /\b\w*[Tt]elemetry\w*\s*\([^,]+,\s*['"`]([^'"`]+)['"`]\)/.exec(optsText);
-          if (spreadTel) {
+          } else {
             hasTelemetry = true;
-            functionId = spreadTel[1];
           }
         }
-        if (!hasTelemetry && /record(?:Inputs|Outputs)\s*:\s*false/.test(optsText)) {
-          telemetryStripsMetadata = true;
+        // Conditional spread telemetry helper calls (AST spread inspection)
+        if (!functionId && opts) {
+          for (const prop of opts.properties) {
+            if (ts.isSpreadAssignment(prop)) {
+              const spreadText = prop.expression.getText(sf);
+              const spreadTel = /\b\w*[Tt]elemetry\w*\s*\([^,]+,\s*['"`]([^'"`]+)['"`]\)/.exec(spreadText);
+              if (spreadTel) {
+                hasTelemetry = true;
+                functionId = spreadTel[1];
+                break;
+              }
+            }
+          }
         }
-        if (!hasTelemetry && /providerOptions\s*:\s*\w*[Uu]sage\w*Options/.test(optsText)) {
-          hasTelemetry = true;
+        if (!hasTelemetry && opts) {
+          const po = getProp(opts, ["providerOptions"], resolveExpr);
+          if (po && /\w*[Uu]sage\w*Options/.test(po.getText(sf))) {
+            hasTelemetry = true;
+          }
         }
 
-        // Cache control detection
-        const hasCacheControl =
-          /cache_?[Cc]ontrol|prompt_?cache_?retention|cachedContent/i.test(optsText);
-        const cacheTtl: "5m" | "1h" | undefined = hasCacheControl
-          ? /ttl['"]?\s*:\s*['"]1h['"]|ephemeral_1h/i.test(optsText)
-            ? "1h"
-            : "5m"
-          : undefined;
+        // Cache control detection (AST-based — finds cache_control / cacheControl / prompt_cache_retention / cachedContent)
+        const cacheProp = findNestedProp(
+          opts,
+          new Set([
+            "cache_control",
+            "cacheControl",
+            "prompt_cache_retention",
+            "promptCacheRetention",
+            "prompt_cache_options",
+            "promptCacheOptions",
+            "cachedContent",
+          ]),
+          resolveExpr,
+        );
+        const hasCacheControl = Boolean(cacheProp);
+        let cacheTtl: "5m" | "1h" | undefined;
+        let explicitCacheRetention: string | undefined;
+        if (cacheProp) {
+          const resolvedCache = resolveExpr(cacheProp);
+          const ttlProp =
+            resolvedCache && ts.isObjectLiteralExpression(resolvedCache)
+              ? resolveString(getProp(resolvedCache, ["ttl"], resolveExpr))
+              : resolveString(resolvedCache);
+          if (ttlProp) {
+            explicitCacheRetention = ttlProp;
+            if (ttlProp === "1h" || ttlProp.includes("1h")) cacheTtl = "1h";
+            else if (ttlProp === "5m" || ttlProp.includes("5m")) cacheTtl = "5m";
+          } else {
+            cacheTtl = "5m";
+          }
+        }
 
-        // Tool binding count & deferred/code-mode guard
+        // OpenAI prompt_cache_key check (L0-19)
+        const cacheKeyExpr = findNestedProp(opts, new Set(["prompt_cache_key", "promptCacheKey"]), resolveExpr);
+        const promptCacheKeyExpr = cacheKeyExpr ? cacheKeyExpr.getText(sf).slice(0, 100) : undefined;
+
+        // Tool binding count & deferred/code-mode guard (AST-based, comment-proof!)
         let boundToolCount = 0;
         const boundToolNames: string[] = [];
-        const toolsExpr = opts ? getProp(opts, ["tools"]) : undefined;
+        const toolsExpr = getProp(opts, ["tools"], resolveExpr);
         if (toolsExpr) {
           const resolvedTools = resolveExpr(toolsExpr);
           if (resolvedTools && ts.isObjectLiteralExpression(resolvedTools)) {
             for (const p of resolvedTools.properties) {
               if (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) {
                 boundToolCount += 1;
-                if (ts.isIdentifier(p.name)) boundToolNames.push(p.name.text);
-                else if (ts.isStringLiteral(p.name)) boundToolNames.push(p.name.text);
+                const pName = propNameOf(p);
+                if (pName) boundToolNames.push(pName);
               } else if (ts.isSpreadAssignment(p)) {
-                boundToolCount += 1;
+                const spreadObj = resolveExpr(p.expression);
+                if (spreadObj && ts.isObjectLiteralExpression(spreadObj)) {
+                  for (const sp of spreadObj.properties) {
+                    if (ts.isPropertyAssignment(sp) || ts.isShorthandPropertyAssignment(sp)) {
+                      boundToolCount += 1;
+                      const spName = propNameOf(sp);
+                      if (spName) boundToolNames.push(spName);
+                    }
+                  }
+                } else {
+                  boundToolCount += 1;
+                }
               }
             }
           } else if (resolvedTools && ts.isArrayLiteralExpression(resolvedTools)) {
             boundToolCount = resolvedTools.elements.length;
           } else {
-            // Dynamic tools object passed in (e.g. `tools` created by helper)
             boundToolCount = 1;
           }
         }
 
-        const usesDeferredTools =
-          fileUsesCodeMode || /toolSearch|deferred|defer_loading/i.test(optsText);
-        const usesCodeMode =
-          fileUsesCodeMode || /experimental_toolCallers|code-mode|createCodeTool/i.test(optsText);
-
-        // Prompt / system instruction analysis
-        const sysExpr = opts ? getProp(opts, ["instructions", "system", "systemInstruction"]) : undefined;
-        const prompt = resolvePrompt(sysExpr, hasCacheControl);
-
-        // Sliding window slice check in enclosing function
         const enclosingFnNode = [...ancestors]
           .reverse()
           .find((a) => ts.isFunctionDeclaration(a) || ts.isArrowFunction(a) || ts.isMethodDeclaration(a));
-        const enclosingText = enclosingFnNode ? enclosingFnNode.getText(sf) : "";
-        const hasSlidingHistorySlice =
-          /(?:messages|history|turns)\s*\.\s*(?:slice\s*\(\s*-|shift\s*\(\s*\))/i.test(enclosingText);
+        const scopeForTools = enclosingFnNode ?? opts ?? node;
+        const toolMode = astHasDeferredOrCodeMode(scopeForTools, importedModules);
 
-        // Unbounded JSON.stringify payload directly in prompt
-        const promptArgText = opts ? (getProp(opts, ["prompt", "messages"])?.getText(sf) ?? "") : "";
-        const hasUnboundedToolPayload =
-          /JSON\.stringify\s*\([^)]+\)/.test(promptArgText) && !/\.slice\s*\(|truncate/i.test(promptArgText);
+        // Prompt / system instruction analysis
+        const sysExpr =
+          getProp(opts, ["instructions", "system", "systemInstruction"], resolveExpr) ??
+          getProp(geminiConfig, ["systemInstruction"], resolveExpr);
+        const prompt = resolvePrompt(sysExpr, hasCacheControl);
+
+        // Sliding window check ONLY on the actual messages/history expression passed to the LLM call
+        const messagesExpr = getProp(opts, ["messages", "input", "contents"], resolveExpr);
+        let hasSlidingHistorySlice = false;
+        if (messagesExpr) {
+          const msgText = messagesExpr.getText(sf);
+          const resolvedMsg = resolveExpr(messagesExpr);
+          const resolvedMsgText = resolvedMsg ? resolvedMsg.getText(sf) : "";
+          const checkSlice = (t: string) => /\.\s*(?:slice\s*\(\s*-|shift\s*\(\s*\))/i.test(t);
+          if (checkSlice(msgText) || checkSlice(resolvedMsgText)) {
+            hasSlidingHistorySlice = true;
+          } else if (enclosingFnNode && ts.isIdentifier(messagesExpr)) {
+            // Check if the exact identifier passed into `messages: <id>` was sliced/shifted inside the enclosing function
+            const idName = messagesExpr.text;
+            const fnText = enclosingFnNode.getText(sf);
+            if (new RegExp(`\\b${idName}\\s*\\.\\s*(?:slice\\s*\\(\\s*-|shift\\s*\\(\\s*\\))`).test(fnText)) {
+              hasSlidingHistorySlice = true;
+            }
+          }
+        }
+
+        // Unbounded JSON.stringify & Pretty JSON.stringify(x, null, 2) inside prompt/messages
+        const promptArgNode = getProp(opts, ["prompt", "messages", "input"], resolveExpr);
+        const hasUnboundedToolPayload = hasRawJsonStringifyWithoutCap(promptArgNode, sf);
+        const usesPrettyJsonInPrompt = hasPrettyJsonStringify(promptArgNode);
 
         const hasStructuredOutput =
           detected.operation === "generateObject" ||
           detected.operation === "streamObject" ||
           detected.operation.includes("parse") ||
-          /Output\.object|response_format|schema\s*:/i.test(optsText);
+          Boolean(
+            findNestedProp(
+              opts,
+              new Set(["response_format", "responseJsonSchema", "schema", "output", "format"]),
+              resolveExpr,
+            ),
+          ) ||
+          /Output\.object/.test(optsText);
+
+        // AbortSignal on streaming calls (L0-07)
+        const isStreaming =
+          detected.operation === "streamText" ||
+          detected.operation === "streamObject" ||
+          detected.operation.endsWith(".stream") ||
+          detected.operation.endsWith("Stream") ||
+          literalBoolean(getProp(opts, ["stream"], resolveExpr)) === true;
+        const hasAbortSignal = isStreaming
+          ? Boolean(getProp(opts, ["abortSignal", "signal"], resolveExpr))
+          : undefined;
+
+        // Background mode (L0-41) & service tier (L0-39/40)
+        const usesBackgroundMode = literalBoolean(getProp(opts, ["background"], resolveExpr)) === true;
+        const tierExpr = getProp(opts, ["service_tier", "serviceTier"], resolveExpr);
+        const serviceTierExpr = resolveString(tierExpr) ?? (tierExpr ? tierExpr.getText(sf).slice(0, 40) : undefined);
+
+        // Dynamic prepareStep tool mutation (L1-03)
+        const prepareStepExpr = getProp(opts, ["prepareStep"], resolveExpr);
+        const dynamicToolsFilter = prepareStepExpr
+          ? /\btools\b/.test(prepareStepExpr.getText(sf)) && !/\bactiveTools\b|\ballowed_tools\b/.test(prepareStepExpr.getText(sf))
+          : false;
+
+        // Verbosity (L2-06)
+        const verbosityProp = findNestedProp(opts, new Set(["verbosity", "textVerbosity"]), resolveExpr);
+        const verbosity = resolveString(verbosityProp);
+
+        const enclosingFnName = findEnclosingFunctionName(ancestors);
+        const isOfflineWorker = OFFLINE_PATH_RE.test(relPath) || OFFLINE_PATH_RE.test(enclosingFnName ?? "");
 
         const loop = classifyEnclosingLoop(ancestors);
         const line = lineOf(sf, node);
@@ -731,7 +1094,7 @@ export function scanTsFile(
           language: langFor(relPath),
           sdk: detected.sdk,
           operation: detected.operation,
-          enclosingFunction: findEnclosingFunctionName(ancestors),
+          enclosingFunction: enclosingFnName,
           modelId: modelInfo.modelId,
           modelRawExpr: modelInfo.raw,
           surface: modelInfo.surface,
@@ -743,19 +1106,28 @@ export function scanTsFile(
           reasoningEffort,
           thinkingBudgetTokens,
           maxTokens: maxTokensVal,
-          hasMaxTokens: maxTokensVal !== undefined || /max(?:Output)?Tokens|max_tokens/i.test(optsText),
+          hasMaxTokens,
           maxSteps,
-          hasStepCap: maxSteps !== undefined || /stopWhen|maxSteps/i.test(optsText),
+          hasStepCap,
           maxRetries: maxRetriesVal,
           insideLoop: loop.insideLoop,
           loopKind: loop.loopKind,
           boundToolCount,
           boundToolNames,
-          usesDeferredTools,
-          usesCodeMode,
+          usesDeferredTools: toolMode.deferred,
+          usesCodeMode: toolMode.codeMode,
           hasUnboundedToolPayload,
           hasSlidingHistorySlice,
           hasStructuredOutput,
+          ...(hasAbortSignal !== undefined ? { hasAbortSignal } : {}),
+          ...(usesPrettyJsonInPrompt ? { usesPrettyJsonInPrompt } : {}),
+          ...(usesBackgroundMode ? { usesBackgroundMode } : {}),
+          ...(promptCacheKeyExpr ? { promptCacheKeyExpr } : {}),
+          ...(dynamicToolsFilter ? { dynamicToolsFilter } : {}),
+          ...(verbosity ? { verbosity } : {}),
+          ...(explicitCacheRetention ? { explicitCacheRetention } : {}),
+          ...(serviceTierExpr ? { serviceTierExpr } : {}),
+          ...(isOfflineWorker ? { isOfflineWorker } : {}),
           prompt,
           rawSnippet: optsText.slice(0, 260).replace(/\s+/g, " "),
         });

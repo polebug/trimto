@@ -1,7 +1,34 @@
 {
-  "catalogVersion": "2026-12-25",
-  "notes": "Public API list prices in USD per 1M tokens. Override locally via ~/.config/trimto/prices.json.",
+  "catalogVersion": "2026-12-27",
+  "notes": "Verified 2026 public API list prices in USD per 1M tokens. Override locally via ~/.config/trimto/prices.json.",
   "models": [
+    {
+      "pattern": "claude-opus-4-6*",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 5.0,
+      "cacheReadPerMTok": 0.5,
+      "cacheWriteShortPerMTok": 6.25,
+      "cacheWriteLongPerMTok": 10.0,
+      "outputPerMTok": 25.0,
+      "suggestedMidTier": "claude-sonnet-4-6",
+      "effectiveFrom": "2026-02-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "claude-sonnet-4-6*",
+      "provider": "anthropic",
+      "tier": "mid",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 3.0,
+      "cacheReadPerMTok": 0.3,
+      "cacheWriteShortPerMTok": 3.75,
+      "cacheWriteLongPerMTok": 6.0,
+      "outputPerMTok": 15.0,
+      "effectiveFrom": "2026-02-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
     {
       "pattern": "claude-opus-4-5*",
       "provider": "anthropic",
@@ -15,10 +42,12 @@
       "longContextThreshold": 200000,
       "longContextInputMultiplier": 2.0,
       "longContextOutputMultiplier": 1.5,
-      "suggestedMidTier": "claude-sonnet-4-5"
+      "suggestedMidTier": "claude-sonnet-4-6",
+      "effectiveFrom": "2025-11-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "pattern": "claude-opus-4*",
+      "pattern": "claude-opus-4-1*",
       "provider": "anthropic",
       "tier": "flagship",
       "inputSemantics": "disjoint",
@@ -30,10 +59,46 @@
       "longContextThreshold": 200000,
       "longContextInputMultiplier": 2.0,
       "longContextOutputMultiplier": 1.5,
-      "suggestedMidTier": "claude-sonnet-4-5"
+      "suggestedMidTier": "claude-sonnet-4-6",
+      "effectiveFrom": "2025-08-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "pattern": "claude-sonnet-4*",
+      "pattern": "claude-opus-4-0*",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 15.0,
+      "cacheReadPerMTok": 1.5,
+      "cacheWriteShortPerMTok": 18.75,
+      "cacheWriteLongPerMTok": 30.0,
+      "outputPerMTok": 75.0,
+      "longContextThreshold": 200000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "suggestedMidTier": "claude-sonnet-4-6",
+      "effectiveFrom": "2025-05-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "claude-opus-4-2025*",
+      "provider": "anthropic",
+      "tier": "flagship",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 15.0,
+      "cacheReadPerMTok": 1.5,
+      "cacheWriteShortPerMTok": 18.75,
+      "cacheWriteLongPerMTok": 30.0,
+      "outputPerMTok": 75.0,
+      "longContextThreshold": 200000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "suggestedMidTier": "claude-sonnet-4-6",
+      "effectiveFrom": "2025-05-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "claude-sonnet-4-5*",
       "provider": "anthropic",
       "tier": "mid",
       "inputSemantics": "disjoint",
@@ -44,7 +109,41 @@
       "outputPerMTok": 15.0,
       "longContextThreshold": 200000,
       "longContextInputMultiplier": 2.0,
-      "longContextOutputMultiplier": 1.5
+      "longContextOutputMultiplier": 1.5,
+      "effectiveFrom": "2025-09-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "claude-sonnet-4-2025*",
+      "provider": "anthropic",
+      "tier": "mid",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 3.0,
+      "cacheReadPerMTok": 0.3,
+      "cacheWriteShortPerMTok": 3.75,
+      "cacheWriteLongPerMTok": 6.0,
+      "outputPerMTok": 15.0,
+      "longContextThreshold": 200000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveFrom": "2025-05-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "claude-sonnet-4-0*",
+      "provider": "anthropic",
+      "tier": "mid",
+      "inputSemantics": "disjoint",
+      "inputPerMTok": 3.0,
+      "cacheReadPerMTok": 0.3,
+      "cacheWriteShortPerMTok": 3.75,
+      "cacheWriteLongPerMTok": 6.0,
+      "outputPerMTok": 15.0,
+      "longContextThreshold": 200000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "effectiveFrom": "2025-05-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
       "pattern": "claude-3-5-sonnet*",
@@ -55,18 +154,22 @@
       "cacheReadPerMTok": 0.3,
       "cacheWriteShortPerMTok": 3.75,
       "cacheWriteLongPerMTok": 6.0,
-      "outputPerMTok": 15.0
+      "outputPerMTok": 15.0,
+      "effectiveFrom": "2024-10-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
-      "pattern": "claude-haiku-4*",
+      "pattern": "claude-haiku-4-5*",
       "provider": "anthropic",
       "tier": "light",
       "inputSemantics": "disjoint",
-      "inputPerMTok": 0.8,
-      "cacheReadPerMTok": 0.08,
-      "cacheWriteShortPerMTok": 1.0,
-      "cacheWriteLongPerMTok": 1.6,
-      "outputPerMTok": 4.0
+      "inputPerMTok": 1.0,
+      "cacheReadPerMTok": 0.1,
+      "cacheWriteShortPerMTok": 1.25,
+      "cacheWriteLongPerMTok": 2.0,
+      "outputPerMTok": 5.0,
+      "effectiveFrom": "2025-10-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
     },
     {
       "pattern": "claude-3-5-haiku*",
@@ -77,7 +180,49 @@
       "cacheReadPerMTok": 0.08,
       "cacheWriteShortPerMTok": 1.0,
       "cacheWriteLongPerMTok": 1.6,
-      "outputPerMTok": 4.0
+      "outputPerMTok": 4.0,
+      "effectiveFrom": "2024-11-01",
+      "sourceUrl": "https://platform.claude.com/docs/en/about-claude/pricing"
+    },
+    {
+      "pattern": "gpt-5.4-mini*",
+      "provider": "openai",
+      "tier": "light",
+      "inputSemantics": "inclusive",
+      "inputPerMTok": 0.75,
+      "cacheReadPerMTok": 0.075,
+      "cacheWriteShortPerMTok": 0.0,
+      "outputPerMTok": 4.5,
+      "effectiveFrom": "2026-03-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.4-mini"
+    },
+    {
+      "pattern": "gpt-5.4-nano*",
+      "provider": "openai",
+      "tier": "light",
+      "inputSemantics": "inclusive",
+      "inputPerMTok": 0.2,
+      "cacheReadPerMTok": 0.02,
+      "cacheWriteShortPerMTok": 0.0,
+      "outputPerMTok": 1.25,
+      "effectiveFrom": "2026-03-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.4"
+    },
+    {
+      "pattern": "gpt-5.4*",
+      "provider": "openai",
+      "tier": "flagship",
+      "inputSemantics": "inclusive",
+      "inputPerMTok": 2.5,
+      "cacheReadPerMTok": 0.25,
+      "cacheWriteShortPerMTok": 0.0,
+      "outputPerMTok": 15.0,
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "suggestedMidTier": "gpt-5.4-mini",
+      "effectiveFrom": "2026-03-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/models/gpt-5.4"
     },
     {
       "pattern": "gpt-5-mini*",
@@ -87,7 +232,9 @@
       "inputPerMTok": 0.25,
       "cacheReadPerMTok": 0.025,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 2.0
+      "outputPerMTok": 2.0,
+      "effectiveFrom": "2025-08-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-5-nano*",
@@ -97,10 +244,12 @@
       "inputPerMTok": 0.05,
       "cacheReadPerMTok": 0.005,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 0.4
+      "outputPerMTok": 0.4,
+      "effectiveFrom": "2025-08-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
-      "pattern": "gpt-5*",
+      "pattern": "gpt-5-2025*",
       "provider": "openai",
       "tier": "flagship",
       "inputSemantics": "inclusive",
@@ -111,7 +260,25 @@
       "longContextThreshold": 272000,
       "longContextInputMultiplier": 2.0,
       "longContextOutputMultiplier": 1.5,
-      "suggestedMidTier": "gpt-5-mini"
+      "suggestedMidTier": "gpt-5-mini",
+      "effectiveFrom": "2025-08-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
+    },
+    {
+      "pattern": "gpt-5",
+      "provider": "openai",
+      "tier": "flagship",
+      "inputSemantics": "inclusive",
+      "inputPerMTok": 1.25,
+      "cacheReadPerMTok": 0.125,
+      "cacheWriteShortPerMTok": 0.0,
+      "outputPerMTok": 10.0,
+      "longContextThreshold": 272000,
+      "longContextInputMultiplier": 2.0,
+      "longContextOutputMultiplier": 1.5,
+      "suggestedMidTier": "gpt-5-mini",
+      "effectiveFrom": "2025-08-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-4.1-mini*",
@@ -121,7 +288,9 @@
       "inputPerMTok": 0.4,
       "cacheReadPerMTok": 0.1,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 1.6
+      "outputPerMTok": 1.6,
+      "effectiveFrom": "2025-04-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-4.1-nano*",
@@ -131,7 +300,9 @@
       "inputPerMTok": 0.1,
       "cacheReadPerMTok": 0.025,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 0.4
+      "outputPerMTok": 0.4,
+      "effectiveFrom": "2025-04-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-4.1*",
@@ -142,7 +313,9 @@
       "cacheReadPerMTok": 0.5,
       "cacheWriteShortPerMTok": 0.0,
       "outputPerMTok": 8.0,
-      "suggestedMidTier": "gpt-4.1-mini"
+      "suggestedMidTier": "gpt-4.1-mini",
+      "effectiveFrom": "2025-04-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-4o-mini*",
@@ -152,7 +325,9 @@
       "inputPerMTok": 0.15,
       "cacheReadPerMTok": 0.075,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 0.6
+      "outputPerMTok": 0.6,
+      "effectiveFrom": "2024-07-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gpt-4o*",
@@ -163,7 +338,9 @@
       "cacheReadPerMTok": 1.25,
       "cacheWriteShortPerMTok": 0.0,
       "outputPerMTok": 10.0,
-      "suggestedMidTier": "gpt-4o-mini"
+      "suggestedMidTier": "gpt-4o-mini",
+      "effectiveFrom": "2024-08-01",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "o3-mini*",
@@ -173,7 +350,9 @@
       "inputPerMTok": 1.1,
       "cacheReadPerMTok": 0.55,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 4.4
+      "outputPerMTok": 4.4,
+      "effectiveFrom": "2025-01-31",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "o3*",
@@ -184,7 +363,9 @@
       "cacheReadPerMTok": 0.5,
       "cacheWriteShortPerMTok": 0.0,
       "outputPerMTok": 8.0,
-      "suggestedMidTier": "o4-mini"
+      "suggestedMidTier": "o4-mini",
+      "effectiveFrom": "2025-04-16",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "o4-mini*",
@@ -194,7 +375,9 @@
       "inputPerMTok": 1.1,
       "cacheReadPerMTok": 0.275,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 4.4
+      "outputPerMTok": 4.4,
+      "effectiveFrom": "2025-04-16",
+      "sourceUrl": "https://developers.openai.com/api/docs/pricing"
     },
     {
       "pattern": "gemini-2.5-pro*",
@@ -202,13 +385,15 @@
       "tier": "flagship",
       "inputSemantics": "inclusive",
       "inputPerMTok": 1.25,
-      "cacheReadPerMTok": 0.3125,
+      "cacheReadPerMTok": 0.125,
       "cacheWriteShortPerMTok": 0.0,
       "outputPerMTok": 10.0,
       "longContextThreshold": 200000,
       "longContextInputMultiplier": 2.0,
       "longContextOutputMultiplier": 1.5,
-      "suggestedMidTier": "gemini-2.5-flash"
+      "suggestedMidTier": "gemini-2.5-flash",
+      "effectiveFrom": "2025-06-01",
+      "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing"
     },
     {
       "pattern": "gemini-2.5-flash-lite*",
@@ -216,9 +401,11 @@
       "tier": "light",
       "inputSemantics": "inclusive",
       "inputPerMTok": 0.1,
-      "cacheReadPerMTok": 0.025,
+      "cacheReadPerMTok": 0.01,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 0.4
+      "outputPerMTok": 0.4,
+      "effectiveFrom": "2025-06-01",
+      "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing"
     },
     {
       "pattern": "gemini-2.5-flash*",
@@ -226,9 +413,11 @@
       "tier": "mid",
       "inputSemantics": "inclusive",
       "inputPerMTok": 0.3,
-      "cacheReadPerMTok": 0.075,
+      "cacheReadPerMTok": 0.03,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 2.5
+      "outputPerMTok": 2.5,
+      "effectiveFrom": "2025-06-01",
+      "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing"
     },
     {
       "pattern": "gemini-3*pro*",
@@ -242,7 +431,9 @@
       "longContextThreshold": 200000,
       "longContextInputMultiplier": 2.0,
       "longContextOutputMultiplier": 1.5,
-      "suggestedMidTier": "gemini-3-flash"
+      "suggestedMidTier": "gemini-3-flash",
+      "effectiveFrom": "2026-01-01",
+      "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing"
     },
     {
       "pattern": "gemini-3*flash*",
@@ -252,7 +443,9 @@
       "inputPerMTok": 0.5,
       "cacheReadPerMTok": 0.05,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 3.0
+      "outputPerMTok": 3.0,
+      "effectiveFrom": "2026-01-01",
+      "sourceUrl": "https://ai.google.dev/gemini-api/docs/pricing"
     },
     {
       "pattern": "deepseek-reasoner*",
@@ -262,7 +455,9 @@
       "inputPerMTok": 0.55,
       "cacheReadPerMTok": 0.14,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 2.19
+      "outputPerMTok": 2.19,
+      "effectiveFrom": "2025-01-20",
+      "sourceUrl": "https://api-docs.deepseek.com/quick_start/pricing"
     },
     {
       "pattern": "deepseek-chat*",
@@ -272,7 +467,9 @@
       "inputPerMTok": 0.27,
       "cacheReadPerMTok": 0.07,
       "cacheWriteShortPerMTok": 0.0,
-      "outputPerMTok": 1.1
+      "outputPerMTok": 1.1,
+      "effectiveFrom": "2025-01-20",
+      "sourceUrl": "https://api-docs.deepseek.com/quick_start/pricing"
     }
   ]
 }

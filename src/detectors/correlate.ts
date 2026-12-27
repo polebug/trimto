@@ -60,7 +60,6 @@ export function correlateCodeAndTraces(
     else byFeatureTools.set(key, [te]);
   }
 
-  // Index callsites
   const byFunctionId = new Map<string, CodeCallsite>();
   const bySurfaceModel = new Map<string, CodeCallsite>();
   const byModelCount = new Map<string, CodeCallsite[]>();
@@ -114,7 +113,6 @@ export function correlateCodeAndTraces(
     });
   }
 
-  // Add remaining static-only callsites
   for (const cs of scan.callsites) {
     if (matchedCallsiteIds.has(cs.id)) continue;
     groups.push({
@@ -134,4 +132,51 @@ export function medianNumber(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Marginal cash spend of a priced event (0 for fixed subscription quota calls). */
+export function cashCostOf(pe: PricedLlmEvent): number {
+  return pe.priced.cashCostMicroUsd.kind === "known" ? pe.priced.cashCostMicroUsd.value : 0;
+}
+
+export function isCashEvent(pe: PricedLlmEvent): boolean {
+  return pe.priced.priceSource !== "subscription";
+}
+
+/**
+ * Returns the active/steady-state slice of events (latest deployment if deploymentId is present,
+ * otherwise latest `recentHours` when trace span exceeds `recentHours`).
+ */
+export function selectSteadyStateEvents(
+  events: readonly PricedLlmEvent[],
+  recentHours = 48,
+): { recentEvents: PricedLlmEvent[]; usedDeploymentFilter: boolean } {
+  if (events.length === 0) return { recentEvents: [], usedDeploymentFilter: false };
+
+  let maxTs = 0;
+  let minTs = Number.POSITIVE_INFINITY;
+  for (const pe of events) {
+    if (pe.event.timestampMs > maxTs) maxTs = pe.event.timestampMs;
+    if (pe.event.timestampMs < minTs) minTs = pe.event.timestampMs;
+  }
+
+  // If deploymentId is tracked on recent events, isolate the latest deployment!
+  const withDeploy = events.filter((pe) => Boolean(pe.event.deploymentId));
+  if (withDeploy.length >= 10) {
+    const latestEv = withDeploy.reduce((a, b) => (b.event.timestampMs > a.event.timestampMs ? b : a));
+    const latestDep = latestEv.event.deploymentId!;
+    const depEvents = withDeploy.filter((pe) => pe.event.deploymentId === latestDep);
+    if (depEvents.length >= 5) {
+      return { recentEvents: depEvents, usedDeploymentFilter: true };
+    }
+  }
+
+  const cutoff = maxTs - recentHours * 3_600_000;
+  if (maxTs - minTs < recentHours * 3_600_000) {
+    return { recentEvents: [...events], usedDeploymentFilter: false };
+  }
+  return {
+    recentEvents: events.filter((pe) => pe.event.timestampMs >= cutoff),
+    usedDeploymentFilter: false,
+  };
 }
