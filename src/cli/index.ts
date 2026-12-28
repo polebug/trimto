@@ -190,7 +190,7 @@ Headless / CI Commands (deterministic, $0 LLM cost, no agent spawned):
   trimto audit [path] --traces <file>    Deterministic Code × Runtime Logs audit → Vector A4 PDF
   trimto audit [path] --static           Deterministic code-only static audit → Vector A4 PDF
   trimto replay [path] --traces <file>   Gate 1 ($0): Multi-day chronological prefix-cache & TTL replay
-  trimto bench [path] [--config <file>]  Gate 2: Isolated quality A/B benchmark with critical-case hard veto
+  trimto bench [path] [--config <file>] [--budget <usd>]  Gate 2: Isolated quality A/B benchmark with critical-case hard veto
   trimto compare --traces <f> --split-at <ISO>   Headless Before vs After bill verification (or --before/--after)
   trimto scan [path]                     Fast read-only AST inventory of LLM callsites & log sources
   trimto rules [path]                    List all active built-in & local plugin rules (L0 -> L1 -> L2)
@@ -206,6 +206,7 @@ Common flags:
   --traces <file>             Runtime LLM trace export (CSV, JSONL, OTel gen_ai.*, Langfuse, PostHog, Helicone)
   --replay <path>             Merge trimto replay result.json (or dir) into unified PDF (repeatable)
   --bench <path>              Merge trimto bench result.json (or dir) into unified PDF (repeatable)
+  --budget <usd>              Override max USD spend cap for trimto bench (default: budgetUsd in trimto.yaml or $2)
   --base <ref>                Base git branch/ref for trimto check or trimto fix PRs (default: auto main/master or HEAD)
   --draft                     Open PRs as drafts in trimto fix (gh pr create --draft)
   --fail-on <lvl>             CI exit-code gate for trimto check: high | medium | any | none
@@ -717,7 +718,17 @@ async function main(): Promise<void> {
     const cfgPath = resolve(
       typeof flags.config === "string" && flags.config ? flags.config : join(targetPath, "trimto.yaml"),
     );
-    const { config, cases } = loadBenchConfig(cfgPath);
+    const { config: loadedConfig, cases } = loadBenchConfig(cfgPath);
+    let config = loadedConfig;
+    if (flags.budget !== undefined) {
+      const parsedBudget = typeof flags.budget === "string" ? Number(flags.budget) : Number.NaN;
+      if (!Number.isFinite(parsedBudget) || parsedBudget <= 0) {
+        throw new Error(
+          `Invalid --budget value "${String(flags.budget)}": expected a positive USD number (e.g. --budget 1.50).`,
+        );
+      }
+      config = { ...loadedConfig, budgetUsd: parsedBudget };
+    }
     const tracesPath = typeof flags.traces === "string" ? flags.traces : undefined;
     let calibrationOverride = config.calibration;
     if (tracesPath) {

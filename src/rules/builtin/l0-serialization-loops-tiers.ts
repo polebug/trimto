@@ -1,15 +1,36 @@
+import type { CodeLanguage } from "../../core/types.js";
 import { type TrimToRule, defineRule } from "../types.js";
 import {
   cashEventsOf,
+  extractBalancedDelimited,
+  extractCallArgsSlice,
+  extractLoopScopeInfo,
   featureKeyForCallsite,
   findMatchLine,
   getLineWindow,
   makePoolFinding,
   readProjectSource,
   spendForFeature,
+  splitTopLevelElements,
   stripCodeComments,
   sumMicroUsd,
 } from "./helpers.js";
+
+function extractTopLevelToolName(toolItem: string, language?: CodeLanguage): string | null {
+  const trimmed = toolItem.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
+  const props = splitTopLevelElements(trimmed.slice(1, -1), language);
+  for (const prop of props) {
+    const directName = /^(?:['"]?)name(?:['"]?)\s*:\s*['"]([a-zA-Z0-9_.-]+)['"]\s*$/.exec(prop);
+    if (directName) return directName[1]!;
+    const fnObj = /^(?:['"]?)function(?:['"]?)\s*:\s*(\{[\s\S]*\})\s*$/.exec(prop);
+    if (fnObj) {
+      const nested = extractTopLevelToolName(fnObj[1]!, language);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
 
 /**
  * Remaining L0 Lossless Serialization, Redundant Work & Async Tier Rules (8 rules):
@@ -57,13 +78,13 @@ export const l025TabularJsonToToon: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       if (/toModelOutput|encodeToon|toToon/.test(src)) continue;
       const win = getLineWindow(src, cs.line, 14, 24);
       const hit = /JSON\.stringify\s*\(\s*(?:rows|records|results|orders|creators|products|items\.map\s*\()/.test(win);
       if (!hit) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l025TabularJsonToToon,
@@ -123,13 +144,13 @@ export const l026TabularJsonToTsv: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       if (/toModelOutput|\.join\s*\(\s*['"]\\t['"]\s*\)|toTsv/.test(src)) continue;
       const win = getLineWindow(src, cs.line, 14, 24);
       const hit = /JSON\.stringify\s*\(\s*(?:tableRows|sqlRows|queryRows|metricsRows|csvRows)\b/.test(win);
       if (!hit) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l026TabularJsonToTsv,
@@ -192,13 +213,13 @@ export const l027RedundantToolResultWrapper: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const pat =
         /JSON\.stringify\s*\(\s*JSON\.stringify\s*\(|\{\s*[^}]{0,100}\brawBody\b[^}]{0,100}\bbody\b|\{\s*[^}]{0,100}\bbody\b[^}]{0,100}\brawBody\b|\{\s*[^}]{0,100}\brawData\b[^}]{0,100}\bdata\b/;
       const line = findMatchLine(src, pat);
       if (line < 0) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l027RedundantToolResultWrapper,
@@ -255,16 +276,23 @@ export const l030DuplicateToolSchemaInjection: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 8, 35);
-      const toolsArrMatch = /tools\s*:\s*\[([\s\S]{0,2000}?)\]/.exec(win);
-      if (!toolsArrMatch) continue;
-      const names = [...toolsArrMatch[1]!.matchAll(/\bname\s*:\s*['"]([a-zA-Z0-9_.-]+)['"]/g)].map((m) => m[1]!);
+      const src = stripCodeComments(raw, cs.language);
+      const callArgs = extractCallArgsSlice(src, cs.line, cs.language, cs.operation) ?? getLineWindow(src, cs.line, 8, 35);
+      const toolsKeyMatch = /(?:['"]?)tools(?:['"]?)\s*[:=]\s*\[/.exec(callArgs);
+      if (!toolsKeyMatch || toolsKeyMatch.index === undefined) continue;
+      const openBracketIdx = toolsKeyMatch.index + toolsKeyMatch[0].length - 1;
+      const balancedArr = extractBalancedDelimited(callArgs, openBracketIdx, "[", "]", cs.language);
+      if (!balancedArr) continue;
+
+      const elements = splitTopLevelElements(balancedArr.slice(1, -1), cs.language);
+      const names = elements
+        .map((el) => extractTopLevelToolName(el, cs.language))
+        .filter((n): n is string => Boolean(n));
       const dupes = names.filter((n, idx) => names.indexOf(n) !== idx);
       if (dupes.length === 0) continue;
 
       const uniqueDupes = [...new Set(dupes)];
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l030DuplicateToolSchemaInjection,
@@ -316,7 +344,8 @@ export const l031DuplicateAttachmentResubmission: TrimToRule = defineRule({
     },
   },
   falsePositiveGuards: [
-    "Requires base64 encoding or `data:image/` / `application/pdf` payload construction directly inside a loop around an LLM call",
+    "Requires base64 encoding or `data:image/` / `application/pdf` payload construction inside a loop around an LLM call",
+    "Verifies the attachment expression is loop-invariant (does not depend on the loop iteration variable or loop-tainted locals)",
   ],
   qualityRisks: [],
   evaluate(ctx) {
@@ -325,12 +354,40 @@ export const l031DuplicateAttachmentResubmission: TrimToRule = defineRule({
       if (cs.loopKind !== "item_loop" && cs.loopKind !== "retry_loop") continue;
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 18, 18);
-      const hasB64 = /\.toString\s*\(\s*['"]base64['"]\s*\)|base64\.b64encode\s*\(|data:(?:image|application\/pdf);base64/.test(win);
-      if (!hasB64) continue;
+      const src = stripCodeComments(raw, cs.language);
+      const loop = extractLoopScopeInfo(src, cs.line, cs.language);
+      const body = loop.loopBodySlice;
 
-      const fk = featureKeyForCallsite(cs);
+      const attachmentExprs: string[] = [];
+      // Direct chained `readFileSync(arg).toString('base64')` or `readFileSync(arg, 'base64')`
+      for (const m of body.matchAll(
+        /(?:readFileSync|readFile)\s*\(([^)\n]+)\)\s*\.toString\s*\(\s*['"]base64['"]\s*\)/g,
+      )) {
+        attachmentExprs.push(m[1]!.split(",")[0]!.trim());
+      }
+      for (const m of body.matchAll(
+        /(?:readFileSync|readFile)\s*\(\s*([^,)\n]+),\s*(?:['"]base64['"]|\{[^}\n]*encoding\s*:\s*['"]base64['"][^}\n]*\})\s*\)/g,
+      )) {
+        attachmentExprs.push(m[1]!.trim());
+      }
+      // `expr.toString('base64')` (covers multi-statement `const buf = readFileSync(x); buf.toString('base64')` via loop taint tracking)
+      for (const m of body.matchAll(/([a-zA-Z_$][\w$.[\]]*)\s*\.toString\s*\(\s*['"]base64['"]\s*\)/g)) {
+        if (!/readFile/.test(m[1]!)) attachmentExprs.push(m[1]!.trim());
+      }
+      // Python: base64.b64encode(arg)
+      for (const m of body.matchAll(/base64\.b64encode\s*\(([^)\n]+)\)/g)) {
+        attachmentExprs.push(m[1]!.trim());
+      }
+      // Inline data:image/...;base64,... or data:application/pdf;base64,... URI literal
+      for (const m of body.matchAll(/(['"`])data:(?:image\/[a-zA-Z0-9.+-]+|application\/pdf);base64,[^'"`]*\1/g)) {
+        attachmentExprs.push(m[0]);
+      }
+
+      if (attachmentExprs.length === 0) continue;
+      const hasInvariantAttachment = attachmentExprs.some((expr) => loop.isLoopInvariantExpr(expr));
+      if (!hasInvariantAttachment) continue;
+
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l031DuplicateAttachmentResubmission,
@@ -390,11 +447,20 @@ export const l035RedundantUnchangedFileRead: TrimToRule = defineRule({
     const readToolRe = /^(?:read_?file|view_?file|cat|get_?file|open_?file)$/i;
     const mutToolRe = /(?:write|edit|replace|patch|save|delete|rm|mv|apply_diff|run_command|bash|shell)/i;
 
+    // Index mutation tool events across all traces so mutations lacking functionId or argsHash still invalidate reads
+    const mutsByTrace = new Map<string, typeof ctx.toolEvents>();
+    for (const te of ctx.toolEvents) {
+      if (!te.traceId || !mutToolRe.test(te.toolName)) continue;
+      const list = mutsByTrace.get(te.traceId);
+      if (list) list.push(te);
+      else mutsByTrace.set(te.traceId, [te]);
+    }
+
     for (const g of ctx.groups) {
       if (g.toolEvents.length < 2) continue;
       const byTrace = new Map<string, typeof g.toolEvents>();
       for (const te of g.toolEvents) {
-        if (!te.traceId || !te.argsHash) continue;
+        if (!te.traceId) continue;
         const list = byTrace.get(te.traceId);
         if (list) list.push(te);
         else byTrace.set(te.traceId, [te]);
@@ -404,7 +470,13 @@ export const l035RedundantUnchangedFileRead: TrimToRule = defineRule({
       let redundantBytes = 0;
       const samples: string[] = [];
 
-      for (const [tid, evs] of byTrace) {
+      for (const [tid, groupEvs] of byTrace) {
+        const extraMuts = mutsByTrace.get(tid) ?? [];
+        const seenRef = new Set(groupEvs);
+        const evs = [...groupEvs];
+        for (const m of extraMuts) {
+          if (!seenRef.has(m)) evs.push(m);
+        }
         evs.sort((a, b) => a.timestampMs - b.timestampMs);
         const seenReads = new Set<string>();
         for (const te of evs) {
@@ -412,7 +484,7 @@ export const l035RedundantUnchangedFileRead: TrimToRule = defineRule({
             seenReads.clear();
             continue;
           }
-          if (!readToolRe.test(te.toolName)) continue;
+          if (!readToolRe.test(te.toolName) || !te.argsHash) continue;
           const key = `${te.toolName}::${te.argsHash}`;
           if (seenReads.has(key)) {
             redundantReads += 1;
@@ -486,13 +558,13 @@ export const l037RepeatedJsonRepairLoop: TrimToRule = defineRule({
       if (cs.loopKind !== "retry_loop") continue;
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 12, 24);
       const hasParse = /JSON\.parse\s*\(|\.safeParse\s*\(|json\.loads\s*\(/.test(win);
       const hasNativeSchema = /response_format|responseJsonSchema|json_schema|Output\.object|generateObject/.test(win);
       if (!hasParse || hasNativeSchema) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l037RepeatedJsonRepairLoop,
@@ -557,10 +629,10 @@ export const l039FlexInferenceEligible: TrimToRule = defineRule({
       if (!flexSupported) continue;
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       if (/service_tier\s*:\s*['"]flex['"]|serviceTier\s*:\s*['"]flex['"]|batches\.create|batch/i.test(src)) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l039FlexInferenceEligible,

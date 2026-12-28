@@ -1,9 +1,10 @@
 import { type TrimToRule, defineRule } from "../types.js";
 import {
   cashEventsOf,
+  extractCallArgsSlice,
+  extractLoopScopeInfo,
   featureKeyForCallsite,
   findMatchLine,
-  getLineWindow,
   makePoolFinding,
   readProjectSource,
   spendForFeature,
@@ -60,7 +61,7 @@ export const l116RagChunkOverlapDedup: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const sizeM = /(?:chunkSize|chunk_size)\s*[:=]\s*(\d[\d_]*)/.exec(src);
       const ovM = /(?:chunkOverlap|chunk_overlap)\s*[:=]\s*(\d[\d_]*)/.exec(src);
       if (!sizeM || !ovM) continue;
@@ -69,7 +70,7 @@ export const l116RagChunkOverlapDedup: TrimToRule = defineRule({
       if (!(size > 0 && overlap / size >= 0.25)) continue;
 
       const line = findMatchLine(src, /(?:chunkOverlap|chunk_overlap)\s*[:=]/);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l116RagChunkOverlapDedup,
@@ -132,7 +133,7 @@ export const l117RagRetrievalOverfetch: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const m = /\b(?:topK|top_k|match_count|n_results)\s*[:=]\s*(\d+)/.exec(src);
       if (!m) continue;
       const k = Number(m[1]!);
@@ -141,7 +142,7 @@ export const l117RagRetrievalOverfetch: TrimToRule = defineRule({
       if (hasGuard) continue;
 
       const line = findMatchLine(src, /\b(?:topK|top_k|match_count|n_results)\s*[:=]\s*\d+/);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l117RagRetrievalOverfetch,
@@ -204,7 +205,7 @@ export const l118RagMissingReranker: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const isVectorSearch = /similaritySearch|match_documents|queryVectors|vectorStore|pinecone|qdrant|weaviate|chroma|pgvector/i.test(src);
       if (!isVectorSearch) continue;
       if (/rerank|CrossEncoder|cohere\.rerank/i.test(src)) continue;
@@ -212,7 +213,7 @@ export const l118RagMissingReranker: TrimToRule = defineRule({
       if (!m || Number(m[1]!) < 15) continue;
 
       const line = findMatchLine(src, /similaritySearch|match_documents|queryVectors|vectorStore|pinecone|qdrant/i);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l118RagMissingReranker,
@@ -275,13 +276,13 @@ export const l119RedundantEmbeddingCalls: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       if (/embedMany\s*\(/.test(src)) continue;
       const pat = /(?:for\s*\([^)]*\)|for\s+\w+\s+in\s+[^\n:]+:|while\s*\([^)]*\))[\s\S]{0,260}(?:await\s+embed\s*\(|embeddings\.create\s*\()/;
       const line = findMatchLine(src, pat);
       if (line < 0) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l119RedundantEmbeddingCalls,
@@ -410,14 +411,14 @@ export const l121GeminiAgenticVideoMode: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const isGemini = /gemini|@google\/genai|google-genai/i.test(src);
       const hasVideo = /video\/mp4|video\/webm|videoMetadata|video_metadata/i.test(src);
       if (!isGemini || !hasVideo) continue;
       if (/agentic/i.test(src)) continue;
 
       const line = findMatchLine(src, /video\/mp4|video\/webm|videoMetadata|video_metadata/i);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l121GeminiAgenticVideoMode,
@@ -469,7 +470,8 @@ export const l122DuplicateMultimodalReupload: TrimToRule = defineRule({
     },
   },
   falsePositiveGuards: [
-    "Requires multimodal PDF/image/video input (`application/pdf`, `image_url`, `file_data`) inside a loop or repeated multi-query wrapper",
+    "Requires multimodal PDF/image/video input (`application/pdf`, `image_url`, `file_data`) inside a loop",
+    "Verifies at least one multimodal asset reference is loop-invariant (skips loops processing a different document/image per iteration)",
   ],
   qualityRisks: [],
   evaluate(ctx) {
@@ -478,12 +480,40 @@ export const l122DuplicateMultimodalReupload: TrimToRule = defineRule({
       if (cs.loopKind !== "item_loop") continue;
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 18, 22);
-      const hasMultimodal = /application\/pdf|image_url|fileData|file_data|mimeType\s*:\s*['"](?:application\/pdf|image\/|video\/)/i.test(win);
+      const src = stripCodeComments(raw, cs.language);
+      const loop = extractLoopScopeInfo(src, cs.line, cs.language);
+      const callArgs = extractCallArgsSlice(src, cs.line, cs.language, cs.operation) ?? loop.loopBodySlice;
+      const hasMultimodal =
+        /application\/pdf|image_url|fileData|file_data|mimeType\s*:\s*['"](?:application\/pdf|image\/|video\/)|mime_type\s*[:=]\s*['"](?:application\/pdf|image\/|video\/)/i.test(
+          callArgs,
+        );
       if (!hasMultimodal) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      // Extract candidate asset expressions strictly from multimodal blocks/fields and verify loop-invariance
+      const assetExprs: string[] = [];
+      const mmBlockRe =
+        /\{[^{}]{0,240}(?:application\/pdf|image_url|fileData|file_data|mimeType\s*:\s*['"](?:application\/pdf|image\/|video\/)|mime_type\s*[:=]\s*['"](?:application\/pdf|image\/|video\/)|['"]?type['"]?\s*:\s*['"](?:image|file)['"])[^{}]{0,240}\}/gi;
+      const blocks = [...callArgs.matchAll(mmBlockRe)].map((m) => m[0]);
+      // Also inspect inner `{ url: ... }` objects nested inside `image_url: { url: ... }`
+      for (const m of callArgs.matchAll(/(?:['"]?)(?:image_url|fileData|file_data)(?:['"]?)\s*[:=]\s*(\{[^{}]{0,240}\})/gi)) {
+        blocks.push(m[1]!);
+      }
+
+      for (const block of blocks) {
+        for (const m of block.matchAll(
+          /(?:['"]?)(?:url|fileUri|file_uri|fileData|file_data|image_url|image|data)(?:['"]?)\s*[:=]\s*([^,}\])\n]+)/g,
+        )) {
+          const expr = m[1]!.trim();
+          if (!expr || expr.startsWith("{") || expr.startsWith("[")) continue;
+          assetExprs.push(expr);
+        }
+      }
+
+      if (assetExprs.length === 0) continue;
+      const hasInvariantAsset = assetExprs.some((expr) => loop.isLoopInvariantExpr(expr));
+      if (!hasInvariantAsset) continue;
+
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l122DuplicateMultimodalReupload,

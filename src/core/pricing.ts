@@ -269,6 +269,15 @@ export function priceEvent(event: CanonicalLlmEvent, catalog: PriceCatalog): Pri
   };
 }
 
+export function estimateCatalogCostMicroUsd(
+  event: CanonicalLlmEvent,
+  catalog: PriceCatalog,
+): number | null {
+  const rule = resolveModelPrice(catalog, event.modelId, event.provider);
+  if (!rule) return null;
+  return sumBuckets(computeRuleCost(event, rule).buckets);
+}
+
 function computeRuleCost(
   event: CanonicalLlmEvent,
   rule: ModelPriceRule,
