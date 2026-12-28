@@ -876,6 +876,25 @@ function renderCostBarSvg(buckets: CostBucketRow[], lang: ReportLang): string {
   </div>`;
 }
 
+function niceAxisCeilingUsd(maxUsd: number): number {
+  if (maxUsd <= 0) return 10;
+  const exp = Math.floor(Math.log10(maxUsd));
+  const base = 10 ** exp;
+  const frac = maxUsd / base;
+  const step = frac <= 1.2 ? 1.2 : frac <= 1.5 ? 1.5 : frac <= 2 ? 2 : frac <= 3 ? 3 : frac <= 4 ? 4 : frac <= 5 ? 5 : frac <= 6 ? 6 : frac <= 8 ? 8 : 10;
+  return step * base;
+}
+
+function fmtAxisTickUsd(usd: number): string {
+  if (usd <= 0) return "$0";
+  if (usd >= 1000) {
+    const k = usd / 1000;
+    return `$${Number.isInteger(k) ? k.toFixed(0) : k.toFixed(1)}k`;
+  }
+  if (usd >= 10) return `$${Math.round(usd)}`;
+  return `$${usd.toFixed(1)}`;
+}
+
 function renderImpactSvg(
   allMajor: GroupedRootCause[],
   byRef: Map<string, BoundVerificationSummary>,
@@ -883,88 +902,158 @@ function renderImpactSvg(
   lang: ReportLang,
 ): string {
   const zh = lang === "zh";
-  const priced = allMajor
+  const allPriced = allMajor
     .filter((g) => g.totalSpendMicroUsd !== null && g.totalSpendMicroUsd > 0)
-    .slice(0, 8);
-  if (priced.length === 0) return "";
-
-  const maxSpend = Math.max(...priced.map((g) => g.totalSpendMicroUsd ?? 0), 1);
-  const labelW = 235;
-  const barW = 260;
-  const rightW = 325;
-  const W = labelW + barW + rightW;
-  const rowH = 28;
-  const H = priced.length * rowH + 26;
-
-  const rows = priced
-    .map((g, idx) => {
-      const y = 22 + idx * rowH;
+    .map((g) => {
       const bound = byRef.get(g.refNum)!;
       const eff = resolveEffectiveRowEconomics(g, bound, lang, windowDays);
-      const spend = g.totalSpendMicroUsd ?? 0;
-      const afterTuple = eff.afterRangeMicroUsd;
-      const afterLo = afterTuple ? afterTuple[0] : spend;
-      const afterHi = afterTuple ? afterTuple[1] : spend;
+      return { g, eff };
+    });
 
-      const spendW = Math.max(4, (spend / maxSpend) * barW);
-      const afterLoW = Math.min(spendW, (afterLo / maxSpend) * barW);
-      const afterHiW = Math.min(spendW, (afterHi / maxSpend) * barW);
+  // Only plot rows with provable / verified before-vs-after numbers; pending spend pools stay cleanly in the table below
+  const verified = allPriced
+    .filter(
+      ({ eff }) =>
+        (eff.basis === "exact_or_sim" || eff.basis === "verified_calibrated") &&
+        eff.afterRangeMicroUsd !== null &&
+        eff.savingsRangeMicroUsd !== null &&
+        eff.savingsRangeMicroUsd[1] > 0,
+    )
+    .slice(0, 6);
+
+  if (verified.length === 0) return "";
+
+  const pendingCount = allPriced.length - verified.length;
+  const hasRange = verified.some(
+    ({ eff }) =>
+      eff.afterRangeMicroUsd !== null && eff.afterRangeMicroUsd[1] > eff.afterRangeMicroUsd[0],
+  );
+
+  const maxSpendMicro = Math.max(...verified.map(({ g }) => g.totalSpendMicroUsd ?? 0), 1);
+  const axisMaxUsd = niceAxisCeilingUsd(maxSpendMicro / 1e6);
+  const axisMaxMicro = axisMaxUsd * 1e6;
+
+  const labelW = 266;
+  const barW = 250;
+  const numW = 148;
+  const deltaW = 196;
+  const W = labelW + barW + numW + deltaW;
+  const rowH = 44;
+  const topPad = 32;
+  const footH = pendingCount > 0 ? 22 : 6;
+  const H = topPad + verified.length * rowH + 16 + footH;
+
+  const tierPalette: Record<GroupedRootCause["uxLevel"], { bg: string; fg: string; bd: string }> = {
+    L0: { bg: "#ecfdf5", fg: "#047857", bd: "#a7f3d0" },
+    L1: { bg: "#eff6ff", fg: "#1d4ed8", bd: "#bfdbfe" },
+    L2: { bg: "#fff7ed", fg: "#c2410c", bd: "#fed7aa" },
+  };
+
+  const gridBottom = topPad + verified.length * rowH - 2;
+  const gridLines = [0, 0.25, 0.5, 0.75, 1]
+    .map((p) => {
+      const x = (labelW + barW * p).toFixed(1);
+      const tickLbl = fmtAxisTickUsd(axisMaxUsd * p);
+      return `
+        <line x1="${x}" y1="${topPad - 6}" x2="${x}" y2="${gridBottom}" stroke="#f1f5f9" stroke-width="1" />
+        <text x="${x}" y="${gridBottom + 12}" text-anchor="middle" font-size="9" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeHtml(tickLbl)}</text>`;
+    })
+    .join("");
+
+  const rows = verified
+    .map(({ g, eff }, idx) => {
+      const y = topPad + idx * rowH;
+      const spend = g.totalSpendMicroUsd ?? 0;
+      const afterTuple = eff.afterRangeMicroUsd!;
+      const savTuple = eff.savingsRangeMicroUsd!;
+      const afterLo = afterTuple[0];
+      const afterHi = afterTuple[1];
+
+      const beforeW = Math.max(4, Math.min(barW, (spend / axisMaxMicro) * barW));
+      const afterLoW = Math.max(3, Math.min(barW, (afterLo / axisMaxMicro) * barW));
+      const afterHiW = Math.max(afterLoW, Math.min(barW, (afterHi / axisMaxMicro) * barW));
       const rangeW = Math.max(0, afterHiW - afterLoW);
-      const minSavW = Math.max(0, spendW - afterHiW);
 
       const maxLen = zh ? 15 : 28;
       const short = g.title.length > maxLen ? `${g.title.slice(0, maxLen - 1)}…` : g.title;
-      const tag =
+      const tp = tierPalette[g.uxLevel];
+      const clipId = `impact-after-clip-${idx}`;
+
+      const pctLo = spend > 0 ? Math.round((savTuple[0] / spend) * 100) : 0;
+      const pctHi = spend > 0 ? Math.round((savTuple[1] / spend) * 100) : 0;
+      const pctStr = pctLo === pctHi ? `−${pctHi}%` : `−${pctLo}%–${pctHi}%`;
+      const basisTag =
         eff.basis === "verified_calibrated"
           ? zh
-            ? "实测省 "
-            : "verified −"
-          : eff.basis === "verified_blocked"
-            ? zh
-              ? "已拦截 "
-              : "blocked "
-            : eff.basis === "exact_or_sim"
-              ? zh
-                ? "可省 "
-                : "save −"
-              : zh
-                ? "支出池待验"
-                : "spend pool (A)";
-      const savFill =
-        eff.basis === "verified_blocked"
-          ? "#b91c1c"
-          : eff.basis === "pool_only"
-            ? "#71717a"
-            : "#15803d";
-      const valText =
-        eff.basis === "pool_only"
-          ? `${escapeHtml(formatUsdCompact(spend))} <tspan fill="${savFill}" font-weight="600">(${tag})</tspan>`
-          : `${escapeHtml(formatUsdCompact(spend))} → ${escapeHtml(fmtRangeTuple(afterTuple))} <tspan fill="${savFill}" font-weight="700">(${tag}${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))})</tspan>`;
+            ? "实测校准"
+            : "Bench verified"
+          : zh
+            ? "时序模拟"
+            : "Timeline sim";
+      const savePrefix = zh ? "省 " : "Save ";
+      const afterText = fmtRangeTuple(afterTuple);
+      const saveText = `${savePrefix}${fmtRangeTuple(savTuple)}`;
+      const numRightX = labelW + barW + numW - 10;
+
       return `
       <g transform="translate(0,${y})">
-        <text x="0" y="13" class="svg-label">${escapeHtml(g.refNum)} [${escapeHtml(g.uxLevel)}] ${escapeHtml(short)}</text>
-        <rect x="${labelW}" y="3" width="${barW}" height="11" rx="2" fill="#f4f4f5" />
-        ${afterLoW > 0 ? `<rect x="${labelW}" y="3" width="${afterLoW.toFixed(1)}" height="11" rx="2" fill="${eff.basis === "pool_only" ? "#94a3b8" : "#52525b"}" />` : ""}
-        ${rangeW > 0 ? `<rect x="${(labelW + afterLoW).toFixed(1)}" y="3" width="${rangeW.toFixed(1)}" height="11" fill="#cbd5e1" />` : ""}
-        ${minSavW > 0 ? `<rect x="${(labelW + afterHiW).toFixed(1)}" y="3" width="${minSavW.toFixed(1)}" height="11" rx="2" fill="#15803d" />` : ""}
-        <text x="${labelW + barW + 10}" y="13" class="svg-val">${valText}</text>
+        ${idx > 0 ? `<line x1="0" y1="-4" x2="${W}" y2="-4" stroke="#f8fafc" stroke-width="1" />` : ""}
+        <!-- Left label (centered vertically against paired bars) -->
+        <text x="0" y="21" font-size="10.5" font-weight="600" fill="#64748b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeHtml(g.refNum)}</text>
+        <rect x="27" y="9.5" width="23" height="15" rx="3.5" fill="${tp.bg}" stroke="${tp.bd}" stroke-width="0.8" />
+        <text x="38.5" y="20.3" text-anchor="middle" font-size="9" font-weight="700" fill="${tp.fg}">${escapeHtml(g.uxLevel)}</text>
+        <text x="57" y="21" class="svg-label">${escapeHtml(short)}</text>
+
+        <!-- Upper bar: Current spend (Before) -->
+        <rect x="${labelW}" y="5" width="${barW}" height="9" rx="3.5" fill="#f8fafc" />
+        <rect x="${labelW}" y="5" width="${beforeW.toFixed(1)}" height="9" rx="3.5" fill="#cbd5e1" />
+        <text x="${numRightX}" y="13" text-anchor="end" class="svg-val" fill="#64748b">${escapeHtml(formatUsdCompact(spend))}</text>
+
+        <!-- Lower bar: After fix (solid emerald to optimistic floor + mint range band to conservative ceiling) -->
+        <rect x="${labelW}" y="19" width="${barW}" height="9" rx="3.5" fill="#f8fafc" />
+        <defs><clipPath id="${clipId}"><rect x="${labelW}" y="19" width="${afterHiW.toFixed(1)}" height="9" rx="3.5" /></clipPath></defs>
+        <g clip-path="url(#${clipId})">
+          <rect x="${labelW}" y="19" width="${afterLoW.toFixed(1)}" height="9" fill="#10b981" />
+          ${rangeW > 0 ? `<rect x="${(labelW + afterLoW).toFixed(1)}" y="19" width="${rangeW.toFixed(1)}" height="9" fill="#86efac" />` : ""}
+        </g>
+        ${rangeW > 0 ? `<line x1="${(labelW + afterHiW - 0.5).toFixed(1)}" y1="18" x2="${(labelW + afterHiW - 0.5).toFixed(1)}" y2="29" stroke="#059669" stroke-width="1.2" />` : ""}
+        <text x="${numRightX}" y="27.5" text-anchor="end" class="svg-val" fill="#0f172a" font-weight="700">${escapeHtml(afterText)}</text>
+
+        <!-- Right column: Verified savings & pct -->
+        <text x="${W - 2}" y="14" text-anchor="end" font-size="11" font-weight="700" fill="#059669" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${escapeHtml(saveText)}</text>
+        <text x="${W - 2}" y="27.5" text-anchor="end" font-size="9.5" fill="#64748b">${escapeHtml(pctStr)} · ${escapeHtml(basisTag)}</text>
       </g>`;
     })
     .join("");
 
+  const footnote =
+    pendingCount > 0
+      ? `<text x="0" y="${H - 4}" font-size="9.5" fill="#64748b">${
+          zh
+            ? `另有 ${pendingCount} 项未实测支出池见下方汇总表（通过 replay / bench 验真后计入省钱对比图）。`
+            : `+ ${pendingCount} additional unverified spend pool${pendingCount === 1 ? "" : "s"} listed in the table below (excluded from chart until replay/bench verified).`
+        }</text>`
+      : "";
+
   return `
   <div class="chart-block">
-    <div class="chart-title">${zh ? `全仓主要优化项：${windowDays}天花费 → 优化后花费区间（已实测项优先采用校准值）` : `Top Optimization Opportunities — ${windowDays}d Spend vs. Post-Fix Range (Verified Where Tested)`}</div>
-    <svg viewBox="0 0 ${W} ${H}" class="impact-svg" role="img" aria-label="Before and after spend breakdown">
-      <g transform="translate(${labelW}, 9)">
-        <rect x="0" y="-7" width="9" height="9" rx="2" fill="#52525b" />
-        <text x="13" y="1" class="svg-sub">${zh ? "优化后下界" : "After fix (min)"}</text>
-        <rect x="105" y="-7" width="9" height="9" rx="2" fill="#cbd5e1" />
-        <text x="118" y="1" class="svg-sub">${zh ? "可省弹性区间" : "Savings range"}</text>
-        <rect x="215" y="-7" width="9" height="9" rx="2" fill="#15803d" />
-        <text x="228" y="1" class="svg-sub">${zh ? "保底可省" : "Min savings"}</text>
+    <div class="chart-title">${zh ? `已实证优化项：${windowDays}天优化前 vs 优化后花费对比` : `Verified Cost Reductions — Current ${windowDays}d Spend vs. After Fix`}</div>
+    <svg viewBox="0 0 ${W} ${H}" class="impact-svg" role="img" aria-label="Before and after spend comparison">
+      <g transform="translate(${labelW}, 11)">
+        <rect x="0" y="-7.5" width="9" height="9" rx="2" fill="#cbd5e1" />
+        <text x="13" y="0.5" class="svg-sub">${zh ? "当前花费 (优化前)" : "Current spend"}</text>
+        <rect x="${zh ? 128 : 108}" y="-7.5" width="9" height="9" rx="2" fill="#10b981" />
+        <text x="${zh ? 141 : 121}" y="0.5" class="svg-sub">${zh ? "优化后花费" : "After fix"}</text>
+        ${
+          hasRange
+            ? `<rect x="${zh ? 224 : 196}" y="-7.5" width="9" height="9" rx="2" fill="#86efac" stroke="#059669" stroke-width="0.6" />
+               <text x="${zh ? 237 : 209}" y="0.5" class="svg-sub">${zh ? "优化后弹性区间" : "Post-fix range"}</text>`
+            : ""
+        }
       </g>
+      ${gridLines}
       ${rows}
+      ${footnote}
     </svg>
   </div>`;
 }

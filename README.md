@@ -1,101 +1,209 @@
-# TrimTo
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/trimto-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/trimto.svg" />
+    <img src="./docs/assets/trimto.svg" alt="TrimTo" width="248" />
+  </picture>
+</p>
 
-> **Agent-First LLM Cost Diagnosis, Code-Change Guard & Post-Deploy Bill Verification for AI Engineering Codebases (TypeScript/JS & Python)** — connects directly to your local **Claude Code**, **Codex CLI**, or **`agy` CLI** with 8 read-only deterministic MCP tools.
+<h3 align="center">Trim the token waste. Keep the quality.</h3>
 
-[中文文档](./README.zh-CN.md)
+<p align="center">
+  Audit LLM spend across code and logs, generate an actionable report, verify fixes with real-log replay, and ship only proven savings.
+</p>
 
-TrimTo closes the full LLM cost-optimization lifecycle locally — no proxy gateway, no SaaS lock-in, no extra LLM API keys to configure, and zero silent `.env` or database access:
+<p align="center">
+  <a href="https://github.com/polebug/trimto/actions/workflows/ci.yml"><img src="https://github.com/polebug/trimto/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-FF5E18?style=flat-square" alt="Apache-2.0 License" /></a>
+  <img src="https://img.shields.io/badge/Node-%3E%3D22.18-475569?style=flat-square" alt="Node >= 22.18" />
+  <img src="https://img.shields.io/badge/Rules-84%20built--in-171613?style=flat-square" alt="84 built-in rules" />
+</p>
 
-1. **Autonomous Audit & Dual-Gate Verification (`trimto`)** — Connects directly to your local coding agent (`claude` / `codex` / `agy`) in your terminal, auto-wires TrimTo's read-only MCP server, asks once for read-only numeric log authorization, and then **autonomously runs the full loop**: schema-adapted log export → `D1`–`D7` Code × Logs diagnosis → **Gate 1 (`trimto replay`, `$0` LLM cost)** multi-day stateful prefix-cache replay → **Gate 2 (`trimto bench`)** critical-case quality verification → **ONE unified Vector A4 PDF**.
-2. **Code Implementation & Pre-Merge Verification (`trimto fix` / `trimto check`)** — Implement an optimization and verify the **actual modified code** before opening a PR: `~2s` git-diff AST regression guard (`trimto check`, CI-ready) + Code-in-the-Loop `prefixHash` byte-level warm-cache replay + quality hard-veto.
-3. **Post-Deploy Bill Proof (`trimto compare`)** — Verify 24h–7d after deploy whether normalized unit cost (`$/1k calls`, Laspeyres mix-adjusted) actually dropped in production without step inflation or error spikes → 1-page A4 PDF & PR/Slack card (`SAVINGS_REALIZED` / `BELOW_EXPECTATION` / `PROD_REGRESSION`).
+<p align="center">
+  <a href="#what-trimto-does">Overview</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#how-trimto-keeps-savings-honest-and-safe">Quality Controls</a> ·
+  <a href="#what-it-catches">Rules</a> ·
+  <a href="#commands-and-ci">CLI &amp; CI</a> ·
+  <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="./docs/assets/report-showcase.png" alt="TrimTo audit summary, quality benchmark verification, and CLI output" width="100%" />
+</p>
+
+<p align="center">
+  <em>Sample report generated locally via <code>trimto demo</code> (14-day synthetic workload: 36,600 calls, $9,552 spend).</em>
+</p>
+
+> [!IMPORTANT]
+> **Production test (anonymized multi-agent SaaS, `$10k+/mo` LLM spend)**
+> - Found mid-run cache drops and short-window cache misses with zero prompt changes.
+> - Verified `$1,300–$2,300/mo` in real savings on core workflows while keeping response and conversation quality intact.
 
 ---
 
-## Quick Start (2 Commands)
+## What TrimTo Does
 
-> Requires **Node.js >= 22.18** and any local coding agent CLI (**`claude`**, **`codex`**, or **`agy`**).
+As AI agents add more tools and longer contexts, LLM bills grow quickly. TrimTo turns cost reduction into a clear, local workflow:
+
+- **84 built-in audit rules:** Catches real waste across prompt caching, MCP and tool payloads, agent loops, RAG pipelines, multimodal inputs, and model selection.
+- **Actionable PDF reports:** Maps production spend directly to modules and code lines, with before-and-after spend ranges and concrete fixes.
+- **Real-log replay:** Replays multi-day historical logs locally (offline, no LLM calls) to measure actual cache and TTL savings before you touch production.
+- **Conversation quality checks:** Benchmarks prompt, history, and model changes on real business cases so response quality never drops.
+
+---
+
+## Quick Start
+
+Requires **Node.js 22.18+** and one local coding agent CLI (**Claude Code**, **Codex CLI**, or **agy**).
 
 ```bash
-# 1. Install once
 npm i -g github:polebug/trimto
-
-# 2. Enter any AI repository and run TrimTo
 cd your-ai-repo
 trimto
 ```
 
-**What happens automatically when you run `trimto`:**
-1. Detects your installed agent CLI (`claude` / `codex` / `agy`; if multiple are installed, asks once and saves your default to `~/.config/trimto/config.json`, overridable anytime via `--agent`).
-2. Auto-wires TrimTo's 8 read-only MCP tools to your local binary (~40ms startup, zero manual JSON editing) and writes `.trimto/.gitignore` so local PDF reports & traces are never accidentally committed to git.
-3. Runs a fast AST pre-scan and launches an interactive session **right inside your current terminal**:
-   - **Step 1 (Only required pause)**: Lists discovered LLM callsites, log sinks, and query entrypoints, and asks for read-only numeric log authorization (`[1]` approve export / `[2]` provide file or paste logs / `[3]` code-only static audit).
-   - **Steps 2–5 (Fully autonomous)**: Once authorized, the agent exports & normalizes numeric logs (zero prompt text), runs `audit_with_traces`, **automatically runs Gate 1 (`run_replay`, `$0`) & Gate 2 (`run_bench`)**, and delivers **one final verified Vector A4 PDF** in `.trimto/reports/`.
+> [!TIP]
+> Want to preview a full report offline first? Run `trimto demo -o trimto-demo.pdf`. It uses built-in sample data and needs no agent CLI or live model calls.
 
-> **10-second offline preview (no agent CLI or API keys required):**
-> ```bash
-> trimto demo -o trimto-demo.pdf
-> ```
+**What happens when you run `trimto`:**
+1. Connects to your local agent CLI and wires TrimTo's read-only tools automatically, with no manual config editing.
+2. Scans your codebase for LLM callsites and log tables, and creates `.trimto/.gitignore` so local reports stay out of git.
+3. Asks once before exporting numeric usage logs. You can approve export, pass a local CSV or JSONL file, or run a code-only scan.
+4. Runs the code-and-log audit, replays multi-day cache behavior locally, benchmarks quality on critical cases, and writes one PDF report to `.trimto/reports/`.
+
+**Running cost:** Audit, cache replay, CI checks, and post-deploy comparison run offline with no LLM API cost. Only response quality verification (`trimto bench`) calls live models, capped by `--budget` (default `$5`).
 
 ---
 
-## Daily Commands
+## How It Works
 
-### Interactive Agent Workflows (Default — English; pass `--lang zh` for Chinese)
+TrimTo pairs your local coding agent with a deterministic local engine:
 
-| Command | What TrimTo Does |
-|---|---|
-| `trimto [path]` | Full autonomous audit: pre-scan → ask log authorization once → Code × Logs audit → Gate 1 multi-day replay (`$0`) → Gate 2 quality bench → unified A4 PDF |
-| `trimto fix [target]` | **One-finding-per-PR rollout** (never pushes to `main`): runs through verified fixes sequentially (or a single target like `trimto fix 3.1`), branching `trimto/fix-*`, verifying the actual modified code (`check_code_diff` + `prefixHash` `run_replay` + `run_bench`), and opening separate PRs (`--draft` supported) |
-| `trimto compare` | Post-deploy production verification: export authorized before/after traces → traffic-normalized unit cost & Laspeyres mix-shift check → 1-page verification PDF |
-| `--base <branch>` | Base branch for `trimto fix` PRs (auto-detected `main`/`master`) or git ref for `trimto check` |
-| `--draft` | Open `trimto fix` PRs as drafts (`gh pr create --draft`) |
-| `--agent <claude\|codex\|agy>` | Pick a specific local agent CLI for this session |
-| `--model <model>` | Forward a model override to the underlying agent CLI |
-| `--dry-run` | Print the resolved agent command, MCP wiring, and kickoff prompt without spawning |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workflow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workflow-light.svg" />
+    <img src="./docs/assets/workflow-light.svg" alt="TrimTo 4-stage workflow: Diagnose, Verify, Ship PR-by-PR, Prove in Prod" width="100%" />
+  </picture>
+</p>
 
-### Headless / CI Deterministic Commands (`$0` LLM Cost, Zero Agent Spawned)
+- **Your local coding agent** reads your log schemas, exports numeric traces after you approve, writes minimal code fixes, builds test cases, and opens PRs.
+- **TrimTo's local engine** handles AST scanning, token pricing, multi-day cache replay, response quality verification, and post-deploy bill comparison.
 
-```bash
-# GitHub Actions / PR cost regression guard (~2s, exits 1 on high regressions or >=2x pricier models)
-trimto check . --base origin/main --fail-on high --format markdown
+---
 
-# Post-deploy production bill verification from a single continuous trace file
-trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z --expect .trimto/replays/latest/result.json -o post-deploy.pdf
+## How TrimTo Keeps Savings Honest and Safe
 
-# Deterministic single-shot audit / replay / bench for scripts
-trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs -o final-report.pdf
-trimto audit . --static -o static-audit.pdf
-trimto replay . --traces traces.csv
-trimto bench . --traces traces.csv
-```
+### 1. Fix pure waste before touching user experience
+
+Findings are automatically ordered by risk to end users:
+
+- **First:** Zero-risk waste with identical outputs, such as cache drops, duplicate billing, and wasted retries.
+- **Next:** Architectural or latency changes, verified with offline cache replay.
+- **Last:** Quality-sensitive changes such as model downgrades or history trimming, gated by live benchmarks.
+
+### 2. No guessed savings percentages
+
+- Cleans up duplicate telemetry and excludes fixed-quota subscriptions before running any math.
+- Shows current spend honestly on unverified items instead of guessing "save 50%".
+- Displays a savings range only when backed by exact math, log replay, or benchmark proof.
+
+### 3. Quality regressions are blocked automatically
+
+- Runs your current setup and candidate fixes side by side on real business conversations via `trimto bench`.
+- Checks JSON schemas, required tool calls, and custom business assertions.
+- Mark critical workflows as must-pass; any failure blocks the change no matter how cheap it looks.
 
 <details>
-<summary>Using TrimTo inside an existing IDE agent session (optional)</summary>
+<summary>Report tier and accounting code reference</summary>
 
-If you already live inside Claude Code / Codex / `agy` / Cursor and want TrimTo registered there directly, run:
+- **Risk tiers:** `L0` zero user impact, `L1` architecture or latency check, `L2` output quality sensitive (bench required).
+- **Accounting basis:** `E` exact arithmetic, `S` multi-day log simulation, `A` unverified spend pool, `B` production-calibrated benchmark.
 
-```bash
-trimto setup   # Installs SKILL.md to user scope (~/.claude, ~/.codex, ~/.agents — zero repo pollution) + prints MCP commands
-```
 </details>
 
 ---
 
-## Architecture: Player vs Read-Only Referee
+## What It Catches
 
-- **Your Local Coding Agent (`claude` / `codex` / `agy`)** handles everything that requires dynamic judgment: reading arbitrary repository log schemas, exporting & normalizing numeric traces after your authorization, implementing minimal code patches, writing ~25-line real-code `adapter: command` hooks (`prefixHash`), and drafting business-specific `cases.jsonl`.
-- **TrimTo's Deterministic Engine (8 Read-Only MCP Tools)** owns everything LLMs get wrong: TS/JS & Python AST scanning (`scan_repo`, `inspect_callsite`, `discover_log_sources`), token-bucket pricing & `D1`–`D7` attribution (`audit_with_traces`), git-diff AST regression checks (`check_code_diff`), two-tier stateful Prefix-Cache + TTL multi-day replay with `±15%` baseline self-calibration (`run_replay`), critical-case hard-veto quality benchmarking with production calibration (`run_bench`), and traffic-normalized post-deploy bill proof (`compare_traces`).
+TrimTo ships with **84 built-in rules**. Run `trimto rules` to inspect the full list. Coverage spans six areas:
+
+| Area | Examples |
+|---|---|
+| Prompt caching | Misplaced breakpoints, mid-run cache drops, short-window misses, wrong cache TTLs, unstable tool order |
+| Tool and MCP payloads | Oversized tool outputs re-read across steps, MCP double payloads, verbose JSON tables, double serialization |
+| Retries and loops | Terminal 4xx retries, stacked retry layers, repeating tool error storms, re-reading unchanged files |
+| Agent architecture | Volatile prompt prefixes, too many unused tools, multi-step query chains, long searches polluting main chat |
+| RAG and multimodal | High chunk overlap, large unthresholded retrieval, missing reranker, uncached embeddings, high-res vision and video FPS |
+| Models and reasoning | Flagship model tiering, high thinking budgets, long history compaction, oversized output caps, search fees |
+
+You can add private repo rules under `.trimto/rules/*.mjs` or contribute built-in rules with `npm run new-rule`. See [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 
-## Supported Stack & Privacy
+## Commands and CI
 
-- **Codebases**: TypeScript/JavaScript (Vercel AI SDK, OpenAI SDK, Anthropic SDK, Google GenAI / Vertex) and Python (`openai`, `anthropic`, `google-genai`, `litellm`, `langchain`/`langgraph`, `pydantic-ai`).
-- **Runtime Logs**: CSV / JSONL (Postgres/ClickHouse exports or pasted log text), OpenTelemetry GenAI (`gen_ai.*` / Vercel AI SDK `ai.*`), Langfuse, PostHog (`$ai_generation`), Helicone / Portkey.
-- **Pricing Catalog**: Built-in public list prices (Anthropic disjoint cache-read/5m/1h-write + 200k cliffs, OpenAI inclusive cache-read + 272k cliffs, Google Gemini, DeepSeek). Unlisted/custom gateway models auto-fit empirical rates from `cost_usd`, or can be overridden in `~/.config/trimto/prices.json`.
-- **Privacy**: 100% local execution, zero telemetry upload, never reads `.env` values, auto-writes `.trimto/.gitignore`, and built-in `--share` redaction for public case studies.
+| Command | Description |
+|---|---|
+| `trimto` | Run the full audit, offline cache replay, quality checks, and PDF report |
+| `trimto fix` | Apply verified fixes on separate branches and open one PR per fix (never pushes to `main`) |
+| `trimto check --base origin/main` | Fast CI cost check (`~2s`, offline); fails on high regressions or `>= 2×` pricier models |
+| `trimto compare` | Compare 1–7 days of production logs before and after deploy, adjusted for traffic shifts |
+| `trimto rules` | List all active built-in and local plugin rules |
 
-## License
+### GitHub Actions PR guard (`~2s`, no LLM calls)
 
-Apache-2.0 — see [LICENSE](./LICENSE).
+```yaml
+name: TrimTo Cost Guard
+on: [pull_request]
+jobs:
+  cost-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npx github:polebug/trimto check . --base origin/${{ github.base_ref }} --fail-on high --format markdown
+```
+
+<details>
+<summary>More flags, standalone CLI usage, and IDE setup</summary>
+
+```bash
+# Language, agent, and PR options
+trimto --lang zh                                   # Chinese output (default: en)
+trimto --agent codex                               # Choose claude | codex | agy
+trimto fix 3.1 --draft --base main                 # Open one fix as a Draft PR
+trimto --dry-run                                   # Print resolved command and MCP config without launching
+
+# Direct CLI commands (no agent spawned, no LLM calls)
+trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs -o final.pdf
+trimto audit . --static -o static-audit.pdf
+trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z -o post-deploy.pdf
+
+# Install user-scope skills for existing IDE agent sessions (optional)
+trimto setup
+```
+
+Includes current public pricing for OpenAI, Anthropic, Google Gemini, and DeepSeek. Override custom rates in `~/.config/trimto/prices.json`.
+
+</details>
+
+---
+
+## Supported Stack and Privacy
+
+- **Codebases:** TypeScript, JavaScript (Vercel AI SDK, OpenAI SDK, Anthropic SDK, Google GenAI), and Python (openai, anthropic, google-genai, litellm, langchain, langgraph, pydantic-ai).
+- **Logs:** CSV, JSONL, OpenTelemetry, Langfuse, PostHog, Helicone, and Portkey.
+- **Privacy:** Runs 100% locally with no cloud backend or telemetry. Never reads `.env` or queries databases without approval. Exports numeric token and latency metrics only, with zero prompt or completion text. Creates `.trimto/.gitignore` automatically and supports `--share` redaction.
+
+## Contributing and License
+
+Rule proposals, bug reports, and PRs are welcome. See [CONTRIBUTING.md](./CONTRIBUTING.md) and the [Rule Proposal Template](./.github/ISSUE_TEMPLATE/rule-proposal.yml).
+
+Licensed under the [Apache-2.0 License](./LICENSE).
