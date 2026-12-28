@@ -35,7 +35,7 @@
 </p>
 
 <p align="center">
-  <em>Reproducible production-scale demo generated locally via <code>trimto demo</code> (14d · 36,600 calls · $9,552 spend · zero API keys).</em>
+  <em>Reproducible offline demo generated locally via <code>trimto demo</code> from synthetic fixtures (14d · 36,600 calls · $9,552 spend).</em>
 </p>
 
 > [!IMPORTANT]
@@ -79,7 +79,7 @@ trimto
 ```
 
 > [!TIP]
-> **Want a 10-second preview with zero setup, no agent CLI, and no API keys?**
+> **Want a 10-second offline preview using built-in synthetic fixtures (no agent CLI or live model calls)?**
 > ```bash
 > trimto demo -o trimto-demo.pdf
 > ```
@@ -88,7 +88,7 @@ trimto
 1. **Auto-connects** to your local `claude` / `codex` / `agy` CLI and wires TrimTo's 8 read-only MCP tools (~40ms startup, zero manual JSON).
 2. **Pre-scans your repo** via AST to locate LLM callsites, log sinks, and query entrypoints — and writes `.trimto/.gitignore` so local traces and PDFs never leak into git.
 3. **Asks once for read-only numeric log authorization** (`[1]` export numeric usage logs / `[2]` pass a local CSV or JSONL / `[3]` static code-only audit). Never reads `.env` values or prompt text.
-4. **Runs the full loop autonomously** — Code × Logs diagnosis → Gate 1 multi-day prefix-cache replay (`$0`) → Gate 2 critical-case quality bench → **one unified Vector A4 PDF** in `.trimto/reports/`.
+4. **Runs the full loop autonomously** — Code × Logs diagnosis (`$0`) → Gate 1 multi-day prefix-cache replay (`$0`, no API keys) → Gate 2 live quality bench (calls your real model/code under a `--budget` cap, default `$5`, to verify zero quality regression) → **one unified Vector A4 PDF** in `.trimto/reports/`.
 
 ---
 
