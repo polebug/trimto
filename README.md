@@ -16,7 +16,7 @@
   <a href="https://github.com/polebug/trimto/actions/workflows/ci.yml"><img src="https://github.com/polebug/trimto/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-FF5E18?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.18-475569?style=flat-square" alt="Node >= 22.18" />
-  <img src="https://img.shields.io/badge/Rules-36%20built--in-171613?style=flat-square" alt="36 built-in rules" />
+  <img src="https://img.shields.io/badge/Rules-84%20built--in-171613?style=flat-square" alt="84 built-in rules" />
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@ As AI agents grow more complex, tools pile up, contexts get longer, and LLM cost
 
 TrimTo brings four engineering safeguards into one local workflow:
 
-1. **Battle-tested audit rules.** 36 built-in rules target real LLM cost leaks: prompt-cache drops, wrong cache TTLs, oversized tool outputs, MCP double payloads, retry storms, and model overprovisioning. Findings are ranked `L0 → L1 → L2` so you fix zero-risk waste first.
+1. **Battle-tested audit rules.** 84 built-in rules cover real LLM cost leaks across prompt caching, MCP and tool payloads, agent loops, RAG pipelines, multimodal inputs, retries, and model selection. Findings are ranked `L0 → L1 → L2` so you fix zero-risk waste first.
 2. **Clear, actionable audit reports.** TrimTo maps production spend directly to modules and code callsites, showing before-and-after spend ranges, exact accounting basis, and concrete fixes in a shareable PDF report.
 3. **Real-log replay verification.** Instead of guessing savings percentages, TrimTo replays your multi-day historical logs locally (`$0`) to measure how cache hit rates and TTLs actually behave before you change production.
 4. **Conversation quality control.** Any change that touches prompts, history, or models is benchmarked against real business cases, ensuring response accuracy and conversation quality do not drop before a PR merges.
@@ -125,18 +125,18 @@ Before calculating savings, TrimTo also runs a **Ledger Health** check. It dedup
 
 ## Rules and Plugins
 
-Run `trimto rules` to list all active rules. TrimTo ships with 36 built-in rules (`17 L0`, `7 L1`, `7 L2`, and `5 Ledger Health`). Highlights:
+Run `trimto rules` to list all active rules. TrimTo ships with **84 built-in rules** (`37 L0`, `24 L1`, `17 L2`, and `6 Ledger Health`), covering every rule in the 2026 taxonomy (`L0-01..41`, `L1-01..24`, `L2-01..17`, `D7.1–D7.2`). Highlights:
 
 | ID | Tier | Basis | What it catches |
 |---|:---:|:---:|---|
-| `L0-14` | `L0` | `S` | **Mid-run cache zeroing:** cache hits drop to 0 mid-loop within `<5m` |
-| `L0-15` | `L0` | `S` | **Warm cache misses:** consecutive calls in the same session miss cache within `<5m` |
-| `L0-16` / `17` | `L0` | `S` | **Wrong cache TTL:** compares `5m`, `1h`, and `off` against actual call gaps |
-| `L0-28` | `L0` | `A` | **MCP double payload:** both `content` and `structuredContent` sent to the model |
-| `L0-29` | `L0` | `A` | **Oversized tool outputs:** large payloads re-read across downstream steps |
-| `L0-32` / `33` | `L0` | `E` | **Retry and error storms:** 4xx retries, stacked retry loops, and repeating tool errors |
-| `L1-01` | `L1` | `A` | **Volatile prompt prefix:** timestamps, UUIDs, or tenant IDs placed at the top of system prompts |
-| `L2-01` | `L2` | `A` | **Flagship model spend pool:** calls running expensive models that can be tested for tiering |
+| `L0-10` / `11` | `L0` | `S` | **Anthropic cache limits:** >4 breakpoints, 5m before 1h TTL, and 20-block lookback drops |
+| `L0-14` / `15` | `L0` | `S` | **Cache drops and warm misses:** mid-run cache zeroing and `<5m` cross-run misses |
+| `L0-16` / `17` | `L0` | `S` | **Wrong cache TTL:** compares `5m`, `1h`, and `off` against actual inter-request gaps |
+| `L0-25`–`29` | `L0` | `A` | **Lossless payload bloat:** TOON/TSV tabular JSON, MCP double payloads, and oversized tool outputs |
+| `L0-32`–`37` | `L0` | `E` | **Retry and error storms:** 4xx retries, stacked retry layers, repeating tool errors, and unchanged file reads |
+| `L1-01`–`15` | `L1` | `A` | **Agent harness architecture:** volatile prefixes, `prepareStep` mutation, MCP Tool Search, PTC, and subagent isolation |
+| `L1-16`–`22` | `L1` | `A` | **RAG and multimodal pipelines:** high chunk overlap, `topK` overfetch, missing reranker, and Gemini Agentic Video |
+| `L2-01`–`17` | `L2` | `A` | **Quality-gated spend pools:** flagship model tiering, OpenAI/Claude/Gemini thinking budgets, history compaction, and vision/video resolution |
 
 ### Custom rules and contributions
 

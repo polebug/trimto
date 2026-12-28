@@ -42,6 +42,8 @@ interface CoreRuleSpec {
   readonly runner: DomainRunner;
   readonly falsePositiveGuards: readonly string[];
   readonly qualityRisks?: readonly string[];
+  readonly titleEn?: string;
+  readonly titleZh?: string;
 }
 
 function makeCoreRule(spec: CoreRuleSpec): TrimToRule {
@@ -62,14 +64,14 @@ function makeCoreRule(spec: CoreRuleSpec): TrimToRule {
     providers: spec.providers,
     copy: {
       en: {
-        title: enCopy.title,
+        title: spec.titleEn ?? enCopy.title,
         mechanism: enCopy.mechanism,
         actionSummary: enCopy.actionSummary,
         steps: enCopy.steps,
         verifyNote: enVerify,
       },
       zh: {
-        title: zhCopy.title,
+        title: spec.titleZh ?? zhCopy.title,
         mechanism: zhCopy.mechanism,
         actionSummary: zhCopy.actionSummary,
         steps: zhCopy.steps,
@@ -247,7 +249,7 @@ export const CORE_BUILTIN_RULES: readonly TrimToRule[] = [
   }),
   makeCoreRule({
     ruleId: "L0-32",
-    matchRuleIds: ["L0-32", "L0-36"],
+    matchRuleIds: ["L0-32"],
     rootKey: "retry_amplification",
     uxLevel: "L0",
     defaultEvidence: "E",
@@ -255,6 +257,19 @@ export const CORE_BUILTIN_RULES: readonly TrimToRule[] = [
     providers: ["all"],
     runner: detectRetryAndBatchingWaste,
     falsePositiveGuards: ["Strictly excludes length_limit truncations (owned by L1-23)", "Preserves first failure attempt"],
+  }),
+  makeCoreRule({
+    ruleId: "L0-36",
+    matchRuleIds: ["L0-36"],
+    rootKey: "retry_amplification",
+    uxLevel: "L0",
+    defaultEvidence: "A",
+    category: "D5_RETRIES_BATCHING",
+    providers: ["all"],
+    runner: detectRetryAndBatchingWaste,
+    titleEn: "Stacked Retry Layers Multiplying Failed Calls",
+    titleZh: "多层重试叠加放大无效费用",
+    falsePositiveGuards: ["Requires outer retry loop stacked on SDK maxRetries >= 2 or repeated error storms", "Excludes length_limit truncations"],
   }),
   makeCoreRule({
     ruleId: "L0-33",
@@ -396,17 +411,53 @@ export const CORE_BUILTIN_RULES: readonly TrimToRule[] = [
   }),
   makeCoreRule({
     ruleId: "L2-03",
-    matchRuleIds: ["L2-03", "L2-04", "L2-05"],
+    matchRuleIds: ["L2-03"],
     rootKey: "excessive_reasoning_budget",
     uxLevel: "L2",
     defaultEvidence: "A",
     category: "D4_MODEL_REASONING",
-    providers: ["openai", "anthropic", "google"],
+    providers: ["openai"],
     runner: detectModelAndReasoningWaste,
-    falsePositiveGuards: ["Excludes $0 subscription calls; requires >=3x reasoning-to-visible ratio in traces"],
+    titleEn: "OpenAI Reasoning Effort Spend Pool (L2 — Quality-Sensitive)",
+    titleZh: "OpenAI 推理预算支出池（L2 · 质量敏感）",
+    falsePositiveGuards: ["Excludes $0 subscription calls; requires >=3x reasoning-to-visible ratio or explicit high effort on OpenAI models"],
     qualityRisks: [
-      "Lowering reasoning/thinking budget can cause shallow planning, missed edge cases, and higher tool failure rates",
-      "Altering thinking settings can affect cache continuity or thought signatures — always measure full-task CPP",
+      "Lowering OpenAI reasoning.effort can cause shallow planning, missed edge cases, and higher tool failure rates",
+      "Measure full-task Cost per Successful Task (CPP) via trimto bench before shipping",
+    ],
+  }),
+  makeCoreRule({
+    ruleId: "L2-04",
+    matchRuleIds: ["L2-04"],
+    rootKey: "excessive_reasoning_budget",
+    uxLevel: "L2",
+    defaultEvidence: "A",
+    category: "D4_MODEL_REASONING",
+    providers: ["anthropic"],
+    runner: detectModelAndReasoningWaste,
+    titleEn: "Anthropic Claude Thinking Budget Spend Pool (L2 — Quality-Sensitive)",
+    titleZh: "Anthropic Claude 思考预算支出池（L2 · 质量敏感）",
+    falsePositiveGuards: ["Excludes $0 subscription calls; targets Anthropic thinking.budget_tokens / output_config.effort with high reasoning spend"],
+    qualityRisks: [
+      "Reducing Claude thinking budget can degrade complex reasoning and multi-tool orchestration",
+      "Changing thinking configuration can affect prefix cache continuity — always measure full-task CPP",
+    ],
+  }),
+  makeCoreRule({
+    ruleId: "L2-05",
+    matchRuleIds: ["L2-05"],
+    rootKey: "excessive_reasoning_budget",
+    uxLevel: "L2",
+    defaultEvidence: "A",
+    category: "D4_MODEL_REASONING",
+    providers: ["google"],
+    runner: detectModelAndReasoningWaste,
+    titleEn: "Google Gemini Thinking Budget Spend Pool (L2 — Quality-Sensitive)",
+    titleZh: "Google Gemini 思考预算支出池（L2 · 质量敏感）",
+    falsePositiveGuards: ["Excludes $0 subscription calls; targets Gemini thinkingBudget / thinkingLevel with high thoughtsTokenCount"],
+    qualityRisks: [
+      "Lowering Gemini thinkingBudget / thinkingLevel can reduce accuracy on reasoning-heavy tasks",
+      "Improperly stripping thoughtSignature in multi-turn Gemini tool calls can cause API errors",
     ],
   }),
   makeCoreRule({

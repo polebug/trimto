@@ -94,7 +94,7 @@ export function assertRuleConforms(rule: TrimToRule): void {
 
 describe("Rule Conformance Gate & External Plugin Loader", () => {
   it("validates EVERY built-in rule against TrimTo v2 quality, UX-tier, bilingual copy, and accounting invariants", () => {
-    assert.ok(BUILTIN_RULES.length >= 30, `Expected >=30 registered rules, found ${BUILTIN_RULES.length}`);
+    assert.equal(BUILTIN_RULES.length, 84, `Expected 84 registered rules (L0-01..41, L1-01..24, L2-01..17, D7.1-D7.2), found ${BUILTIN_RULES.length}`);
 
     const seenRuleIds = new Set<string>();
     for (const rule of BUILTIN_RULES) {
@@ -102,6 +102,22 @@ describe("Rule Conformance Gate & External Plugin Loader", () => {
       seenRuleIds.add(rule.ruleId);
       assertRuleConforms(rule);
     }
+
+    // Ensure complete contiguous coverage across the full 2026 spec catalog
+    for (let i = 1; i <= 41; i++) {
+      const id = `L0-${String(i).padStart(2, "0")}`;
+      assert.ok(seenRuleIds.has(id), `Missing built-in rule ${id}`);
+    }
+    for (let i = 1; i <= 24; i++) {
+      const id = `L1-${String(i).padStart(2, "0")}`;
+      assert.ok(seenRuleIds.has(id), `Missing built-in rule ${id}`);
+    }
+    for (let i = 1; i <= 17; i++) {
+      const id = `L2-${String(i).padStart(2, "0")}`;
+      assert.ok(seenRuleIds.has(id), `Missing built-in rule ${id}`);
+    }
+    assert.ok(seenRuleIds.has("D7.1"));
+    assert.ok(seenRuleIds.has("D7.2"));
   });
 
   it("loads local custom rules from .trimto/rules/*.mjs and honors disableRules in trimto.config.mjs", async () => {
