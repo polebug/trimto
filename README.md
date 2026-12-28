@@ -98,14 +98,25 @@ TrimTo pairs your local coding agent with a deterministic local engine:
 
 ## How TrimTo Keeps Savings Honest and Safe
 
-**1. Fix pure waste before touching user experience**
-Findings are automatically ordered by user risk. Zero-risk fixes that keep outputs identical (cache drops, duplicate billing, wasted retries) always come first. Architectural changes come next. Quality-sensitive changes such as model downgrades or history trimming stay last and require benchmark proof.
+### 1. Fix pure waste before touching user experience
 
-**2. No guessed savings percentages**
-Before calculating savings, TrimTo cleans up duplicate telemetry and excludes fixed-quota subscriptions. For unverified items, the report shows current spend honestly instead of guessing "save 50%". Only mathematically proven, replayed, or benchmarked items display a savings range.
+Findings are automatically ordered by risk to end users:
 
-**3. Quality regressions are blocked automatically**
-For prompt, history, or model changes, `trimto bench` runs your current setup and candidate fixes side by side on real business conversations. It checks JSON schemas, required tool calls, and custom assertions. Mark critical workflows as must-pass, and any failure blocks the change no matter how cheap it looks.
+- **First:** Zero-risk waste with identical outputs, such as cache drops, duplicate billing, and wasted retries.
+- **Next:** Architectural or latency changes, verified with offline cache replay.
+- **Last:** Quality-sensitive changes such as model downgrades or history trimming, gated by live benchmarks.
+
+### 2. No guessed savings percentages
+
+- Cleans up duplicate telemetry and excludes fixed-quota subscriptions before running any math.
+- Shows current spend honestly on unverified items instead of guessing "save 50%".
+- Displays a savings range only when backed by exact math, log replay, or benchmark proof.
+
+### 3. Quality regressions are blocked automatically
+
+- Runs your current setup and candidate fixes side by side on real business conversations via `trimto bench`.
+- Checks JSON schemas, required tool calls, and custom business assertions.
+- Mark critical workflows as must-pass; any failure blocks the change no matter how cheap it looks.
 
 <details>
 <summary>Report tier and accounting code reference</summary>
