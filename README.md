@@ -47,21 +47,15 @@
 
 ## Why TrimTo?
 
-Most teams hit the same three walls when trying to cut LLM bills:
+As AI products evolve from simple prompts into multi-step agents with dozens of tools, MCP servers, and long-running sessions, codebases grow complex, contexts bloat, and LLM bills often outpace business growth.
 
-- **Observability tools show charts, not code fixes.** Dashboards tell you a route spent more this week, not which prompt prefix broke caching or which handler dumped 96 KB into every agent step.
-- **Asking an LLM to "audit my token usage" hallucinates savings.** Generic agents guess `"save 40–60%"` with invented math, miss cache TTL mechanics, and recommend changes that never move the real bill.
-- **Naive cuts degrade quality and get rolled back.** Dropping history turns or downgrading models looks cheap in isolation, until critical edge cases silently break in production.
+Cutting that spend safely in production is harder than it looks:
 
-TrimTo **complements** your observability stack and local coding agent — reading their logs, driving your agent, and acting as a deterministic referee before any optimization ships:
+- **Real waste hides between your code and runtime logs.** Mid-run cache drops, mismatched cache TTLs, oversized tool payloads re-read across a dozen steps, and stacked retry loops rarely show up from reading prompts or billing totals alone — you have to correlate code structure with real usage traces.
+- **Token savings math is easy to get wrong.** Prefix-cache mechanics, 5m vs. 1h write surcharges, and multi-turn compounding mean back-of-the-envelope estimates ("save 50%") routinely miss what happens in production.
+- **Blind cost cutting breaks user trust.** Dropping conversation history or swapping to a cheaper model looks great on paper, until critical edge cases fail in production and force a rollback.
 
-| Capability | Observability *(Langfuse, Helicone)* | AI Gateway *(LiteLLM, Portkey)* | Raw Coding Agent *(Claude / Codex)* | **TrimTo** |
-|---|:---:|:---:|:---:|:---:|
-| Zero runtime proxy / latency | ✓ | — | ✓ | **✓** |
-| Maps bill spikes to exact AST callsites | — | — | Partial | **✓** |
-| Deterministic cache & TTL replay (`$0`) | — | — | — | **✓** |
-| Quality hard-veto before opening PRs | — | — | — | **✓** |
-| Post-deploy traffic-normalized bill proof | — | — | — | **✓** |
+**TrimTo turns LLM cost optimization into a disciplined engineering loop:** pinpoint where spend actually leaks across code and traces, prove both cost and quality before merging a PR, and confirm the real bill dropped after deploy.
 
 ---
 
