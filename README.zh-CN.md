@@ -9,7 +9,7 @@
 <h3 align="center">剪掉冗余 Token，守住产品体验。</h3>
 
 <p align="center">
-  结合代码与真实日志找出 LLM 浪费，上线前用回放逐项验证，只做真能省钱、不掉质量的优化。
+  结合代码与真实日志找出 LLM 浪费，上线前用回放验证效果，只做经得起检验的降本优化。
 </p>
 
 <p align="center">
@@ -21,10 +21,10 @@
 
 <p align="center">
   <a href="#快速上手">快速上手</a> ·
-  <a href="#为什么需要-trimto">为什么用 TrimTo</a> ·
-  <a href="#它是怎么工作的">工作原理</a> ·
-  <a href="#36-条内置规则与自定义插件">规则库</a> ·
-  <a href="#常用命令与-ci-集成">CLI 与 CI</a> ·
+  <a href="#为什么需要-trimto">为什么需要 TrimTo</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#规则与插件">规则与插件</a> ·
+  <a href="#常用命令与-ci">命令与 CI</a> ·
   <a href="./README.md">English</a>
 </p>
 
@@ -35,120 +35,114 @@
 </p>
 
 <p align="center">
-  <em>运行 <code>trimto demo</code> 即可用内置模拟数据离线生成这份样例报告（模拟 14 天、36,600 次调用、$9,552 账单）。</em>
+  <em>以上为 <code>trimto demo</code> 离线生成的样例报告（模拟 14 天、36,600 次调用、$9,552 账单）。</em>
 </p>
 
 > [!IMPORTANT]
-> **真实业务落地案例（匿名 · 商业化多 Agent SaaS，月均 LLM 费用 `$10k+`）**
-> - **零体验改动（`L0`）**：不动一句 Prompt，直接查出多轮对话中途缓存失效、5 分钟内连续请求未命中缓存等问题；
-> - **先测再上（`L2`）**：用真实会话回放验证出 **`$1,300–$2,300/月`** 的真实省钱空间（6 个核心场景全通过）；同时拦下了一个“表面省 `91%`、实际把 6 个核心场景全跑崩”的激进截断方案。
+> **真实业务落地数据（匿名 · 多 Agent SaaS，月均 LLM 费用 `$10k+`）**
+> - **无体验改动（`L0`）**：不改 Prompt，直接定位多轮中途缓存失效和 5 分钟内缓存未命中问题。
+> - **实测降本（`L2`）**：在 6 个核心场景上验证出 `$1,300–$2,300/月` 的真实省钱空间，同时拦下了一个表面省 91% 但 6 个核心场景全失败的激进截断方案。
 
 ---
 
 ## 为什么需要 TrimTo？
 
-当 AI 应用从早期的单轮对话，演进成带几十个工具、接 MCP、跑多轮循环的复杂 Agent 时，项目会越来越庞大、上下文越来越臃肿，大模型账单往往涨得比业务还快。
+AI Agent 越做越复杂，工具越来越多，上下文越来越长，大模型费用往往涨得很快。
 
-真正动手降本时，团队通常会卡在三个地方：
+真正动手省钱时，常见问题有三个：
 
-- **浪费藏在代码和线上日志的夹缝里。** 很多隐性开销——比如多轮运行中途缓存突然失效、缓存有效期配错、超大工具结果在后续十几步里被反复重读、报错后多层重试叠在一起——只看代码或只看总账单都很难抓全，必须把代码逻辑和真实调用日志对起来看。
-- **省钱估算极易失真。** 前缀缓存机制、5m/1h 写入加价、多轮上下文累积叠加在一起，凭经验估算“能省一半”往往和上线后的真实账单相去甚远。
-- **盲目降本最容易伤到产品体验。** 随手裁掉历史上下文或直接换更便宜的模型，单次成本看似降了一大截，结果核心业务场景悄悄掉质量，上线后只能回滚。
+1. **只看代码或只看账单，都找不到全部浪费。** 中途缓存失效、缓存时间配错、超大工具返回反复重读、多层重试叠加，这些问题只有把代码和线上日志对起来看才能发现。
+2. **凭经验估算很难算准。** 前缀缓存、写入加价和多轮累积叠在一起，随口估的“省 50%”经常和上线后的真实账单对不上。
+3. **盲目压缩容易伤到体验。** 随手删历史记录或换便宜模型，单次成本降了，核心场景却容易出错，最后只能回滚。
 
-**TrimTo 就是为了把 AI 工程降本做成一套扎实、可验证的流程：** 结合代码与真实日志找出真正的浪费，在改代码上线前用历史回放和核心用例证明“真能省钱、且不掉质量”，发版后再对照真实账单确认省钱落地。
+TrimTo 把代码排查、历史日志回放和质量评测连成一套本地流程。改代码前先算清能省多少钱、会不会掉质量，发版后再核对真实账单。
 
 ---
 
 ## 快速上手
 
-> **前置条件：** Node.js `>= 22.18`，且本机已安装并登录 **`claude`**、**`codex`** 或 **`agy`** CLI 之一。默认英文输出，加 `--lang zh` 切换中文。
+环境要求：**Node.js `>= 22.18`**，以及本机已登录的 **`claude`**、**`codex`** 或 **`agy`** CLI 之一。默认输出英文，加 `--lang zh` 切换中文。
 
 ```bash
-# 1. 全局安装一次
 npm i -g github:polebug/trimto
-
-# 2. 进入任意 TypeScript/JS 或 Python 的 AI 仓库直接运行
 cd your-ai-repo
 trimto --lang zh
 ```
 
 > [!TIP]
-> **不想配环境，只想先看一份离线样例报告？**（用内置模拟数据生成，不调真实模型，也无需 Agent CLI）
-> ```bash
-> trimto demo --lang zh -o trimto-demo.zh.pdf
-> ```
+> 想先离线看一份样例报告？运行 `trimto demo --lang zh -o trimto-demo.zh.pdf`。它使用内置模拟数据，不需要 Agent CLI，也不调用真实模型。
 
-**运行 `trimto` 后会自动完成四步：**
-1. **自动连上本机 Agent**：检测本机已装的 `claude` / `codex` / `agy`，自动挂载 TrimTo 的 8 个只读工具，不用手动改任何 JSON 配置。
-2. **先扫代码结构**：几秒内找出项目里所有调大模型的位置和日志表，同时自动写入 `.trimto/.gitignore`，避免本地日志和报告误提交进 Git。
-3. **只问一次日志授权**：列出能查到的日志来源，等你同意后再导出纯数值用量（你也可以直接传本地 CSV/JSONL，或者只做纯代码扫描）。全程不读 `.env`，也不看用户对话正文。
-4. **自动跑完分析与验证**：代码 × 日志诊断（`$0`）→ **多日缓存回放**（`replay`，本地模拟、`$0`、不需要模型 API Key）→ **质量实测**（`bench`，需调用真实模型或你项目的本地调用入口来验效果，内置 `--budget` 预算上限，默认 `$5`，跑一轮通常不到 `$1`）→ 在 `.trimto/reports/` 输出完整 PDF 报告。
+**运行 `trimto` 后的流程：**
+1. 自动连接本机的 `claude`、`codex` 或 `agy`，挂好 8 个只读 MCP 工具，无需手动改配置。
+2. 扫描代码里的模型调用点和日志表，并自动生成 `.trimto/.gitignore`，避免报告误提交到 Git。
+3. 导出日志前会先征求一次同意。你可以授权导出数值日志、提供本地 CSV/JSONL 文件，或只做纯代码扫描。
+4. 自动完成代码和日志分析、本地多日缓存回放与核心用例评测，最后在 `.trimto/reports/` 输出一份 PDF 报告。
+
+**费用说明：** 代码诊断、缓存回放（`replay`）、CI 检查（`check`）和发版对账（`compare`）都在本地运行，花费为 `$0`。只有质量评测（`bench`）会调用真实模型，默认有 `$5` 的 `--budget` 预算上限。
 
 ---
 
-## 它是怎么工作的？
+## 工作原理
 
-大模型很擅长读代码、写代码，但特别容易算错 Token 账单和缓存命中率。所以 TrimTo 把两件事彻底拆开：**你的 Coding Agent 负责干活，TrimTo 引擎负责算账和把关。**
+大模型擅长读代码和改代码，但容易算错 Token 价格和缓存命中率。TrimTo 把两部分拆开处理：
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/workflow-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/workflow-light.svg" />
-    <img src="./docs/assets/workflow-light.svg" alt="TrimTo 四阶段闭环：诊断、双门禁验真、逐项提 PR、上线后核账" width="100%" />
+    <img src="./docs/assets/workflow-light.svg" alt="TrimTo 四阶段流程：诊断、验证、逐项提 PR、发版核账" width="100%" />
   </picture>
 </p>
 
-- **本机 Coding Agent（干活）**：读懂你项目里千奇百怪的日志表结构、经你同意后导出纯数值日志、按最小改动修改代码、补充贴合业务的测试用例，并逐项提 PR。
-- **TrimTo 本地引擎（算账 + 把关）**：通过 8 个只读工具做代码静态扫描、精确分桶计价、多日历史日志缓存模拟、核心用例质量拦截，以及上线后剔除流量涨跌的真实账单复核。
+- **本机 Coding Agent**：读懂项目的日志结构，经授权后导出数值日志，编写最小代码改动和业务测试用例，并逐项提 PR。
+- **TrimTo 本地引擎**：负责代码静态扫描、精确分桶计价、多日缓存回放、核心用例质量拦截和上线后账单对比。
 
 ---
 
-## 为什么敢信这份报告的数字？
+## 分级与计费口径
 
-### 1. 先修纯浪费，再动影响体验的地方（`L0 → L1 → L2`）
+### 1. 优先改不影响体验的浪费（`L0 → L1 → L2`）
 
-报告严格按“对用户体验的风险”从低到高排序，绝不为了省 Token 把产品改坏：
+问题严格按对用户的影响从低到高排序，先修纯浪费，再碰敏感改动：
 
-| 分级 | 对用户的影响 | 典型问题 | 上线前验证方式 |
+| 分级 | 对用户的影响 | 典型问题 | 所需验证 |
 |---|---|---|---|
-| **`L0`** | **无体验影响**（模型输入输出语义不变） | 多轮中途缓存归零、5 分钟内热缓存未命中、60 秒重复扣费、MCP 重复传数据、无效重试风暴 | 代码 + 日志 / 免费缓存模拟 |
-| **`L1`** | **需确认架构或延迟** | Prompt 开头拼时间戳/租户 ID、工具定义每步变化、一次塞入 20+ 未用工具、循环里逐条调模型 | 免费模拟 + 冒烟检查 |
-| **`L2`** | **可能影响回答质量** | 旗舰模型换轻量模型、调低思考预算、压缩历史上下文、限制最大步数 | **强制双门禁**（缓存回放 + 质量评测） |
+| **`L0`** | 无影响（输出不变） | 中途缓存归零、5 分钟内缓存未命中、60 秒重复扣费、MCP 重复传参、无效重试 | 代码 + 日志或 `$0` 回放 |
+| **`L1`** | 可能影响架构或延迟 | Prompt 开头拼动态变量、工具列表每步变化、一次塞入 20+ 未用工具、循环内逐条调模型 | `$0` 回放 + 冒烟测试 |
+| **`L2`** | 可能影响回答质量 | 旗舰模型降档、调低思考预算、压缩对话历史、限制最大步数 | 缓存回放 + 真实质量评测 |
 
-### 2. 拒绝拍脑袋估百分比（`E / S / A / B` 口径标注）
+### 2. 标清每个数字的来源（`E / S / A / B`）
 
-TrimTo 从不随便写“预计省 50%”，报告里的每个金额都标明是怎么算出来的：
+TrimTo 不靠猜百分比来估算省钱额，每个金额都标注计算方式：
 
-- **`E`（确定可省）**：算术上就能直接证出来的纯浪费（比如 60 秒内重复扣费、4xx 报错反复重试、离线任务改走半价 Batch API）。
-- **`S`（日志模拟）**：拿真实历史时间戳免费重放缓存与 TTL 算出来的省钱额。
-- **`A`（待验支出池）**：还没跑回放前，只老实告诉你这块一共花了多少钱，绝不瞎猜能省多少。
-- **`B`（实测校准）**：拿真实业务用例跑完新旧方案对比，再按线上流量和缓存命中率校准后的实际省钱区间。
+- **`E`（精确计算）**：直接可算出的确定浪费，如 60 秒重复扣费、4xx 报错重试、离线任务改用半价 Batch API。
+- **`S`（日志模拟）**：用历史时间戳免费重放缓存和 TTL 得出的结果。
+- **`A`（待验支出池）**：未回放前只展示涉及的总花费，不提前猜能省多少。
+- **`B`（实测校准）**：新旧方案成对评测后，按线上流量和缓存命中率校准的省钱区间。
 
-### 3. 算省钱前，先给账单“排雷”（Ledger Health）
-
-在统计任何优化空间之前，TrimTo 会先清理账单里的脏数据：按请求 ID 去重重复上报的日志、剔除包月/订阅制这种省了也不少花钱的调用、把价格表里没收录的自定义模型单独归类不乱套费率，并标出没加埋点统计的“黑盒花费”。
+算省钱之前，TrimTo 还会先做一次 **账单体检（Ledger Health）**。它会自动去重重复上报的日志，排除包月订阅调用，把未收录模型单独归类，并标出缺少埋点的调用。
 
 ---
 
-## 36 条内置规则与自定义插件
+## 规则与插件
 
-随时运行 `trimto rules` 查看本机生效的全部规则。以下是 36 条内置规则（`17 条 L0 · 7 条 L1 · 7 条 L2 · 5 条账单体检`）里的代表项：
+运行 `trimto rules` 可查看全部生效规则。目前内置 36 条规则（`17 条 L0`、`7 条 L1`、`7 条 L2`、`5 条账单体检`），代表项如下：
 
-| 规则 ID | 分级 | 口径 | 解决什么问题 |
+| 规则 ID | 分级 | 口径 | 检测内容 |
 |---|:---:|:---:|---|
-| `L0-14` | `L0` | `S` | **多轮中途缓存归零**：同一个 Agent 任务跑了一半，5 分钟内缓存命中突然掉成 0 |
-| `L0-15` | `L0` | `S` | **短间隔缓存未命中**：同一个会话不到 5 分钟连续发请求，却没复用上一次缓存 |
-| `L0-16` / `17` | `L0` | `S` | **缓存有效期配错**：按真实请求间隔算清该用 `5m`、`1h` 还是直接关掉缓存写入 |
-| `L0-28` | `L0` | `A` | **MCP 重复传参**：把 `content` 和 `structuredContent` 两份一样的数据同时塞给模型 |
-| `L0-29` | `L0` | `A` | **工具返回太臃肿**：超大工具结果在后续多轮里被反复重读（适合无损精简字段） |
-| `L0-32` / `33` | `L0` | `E` | **无效重试与报错空转**：4xx 必败报错反复重试、手写重试叠加 SDK 重试、工具连环报错白烧步数 |
-| `L1-01` | `L1` | `A` | **Prompt 开头拼动态变量**：把时间戳、UUID、租户 ID 写在最前面，导致每次缓存都失效 |
-| `L2-01` | `L2` | `A` | **旗舰模型大头支出**：找出全量跑贵模型的入口，交给 `trimto bench` 评测能否安全降档 |
+| `L0-14` | `L0` | `S` | **中途缓存归零**：同一轮任务跑了一半，5 分钟内缓存命中掉成 0 |
+| `L0-15` | `L0` | `S` | **短间隔缓存未命中**：同一会话 5 分钟内连续请求未复用缓存 |
+| `L0-16` / `17` | `L0` | `S` | **缓存时间配错**：按真实请求间隔对比 `5m`、`1h` 和关闭缓存写入 |
+| `L0-28` | `L0` | `A` | **MCP 重复传参**：同时把 `content` 和 `structuredContent` 传给模型 |
+| `L0-29` | `L0` | `A` | **工具返回过大**：大体积工具结果在后续多步里被反复重读 |
+| `L0-32` / `33` | `L0` | `E` | **无效重试与报错空转**：4xx 必败重试、外层重试叠 SDK 重试、工具连环报错 |
+| `L1-01` | `L1` | `A` | **Prompt 开头拼动态变量**：时间戳、UUID 或租户 ID 写在顶部导致缓存失效 |
+| `L2-01` | `L2` | `A` | **旗舰模型大头支出**：定位全量跑贵模型的入口，交给 `trimto bench` 评测降档 |
 
-### 写团队私有规则，或给社区贡献新规则
+### 自定义规则与贡献
 
-- **团队私有规则**：直接在业务仓库建 `.trimto/rules/*.mjs`，每次跑 `audit` / `check` / `rules` 会自动生效（也可以在 `trimto.config.mjs` 里用 `disableRules` 关掉某条内置规则）。
-- **向 TrimTo 贡献内置规则**：一条命令自动生成规则骨架、测试文件并完成注册，具体见 [CONTRIBUTING.md](./CONTRIBUTING.md)：
+- **团队私有规则**：把 `.mjs` 规则文件放到仓库的 `.trimto/rules/` 目录即可自动生效。可在 `trimto.config.mjs` 里用 `disableRules` 关掉单条内置规则。
+- **贡献内置规则**：一条命令生成规则文件和测试模板，详见 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
 ```bash
 npm run new-rule -- --id L0-42 --slug my-cost-rule --tier L0 --basis E
@@ -156,17 +150,17 @@ npm run new-rule -- --id L0-42 --slug my-cost-rule --tier L0 --basis E
 
 ---
 
-## 常用命令与 CI 集成
+## 常用命令与 CI
 
-| 命令 | 用途 |
+| 命令 | 说明 |
 |---|---|
-| `trimto [目录]` | 完整审计：代码 × 日志排查 → 免费缓存回放 → 核心用例质量评测 → 生成最终 PDF 报告 |
-| `trimto fix [编号]` | **逐项开独立分支提 PR（绝不直推 `main`）**：自动切 `trimto/fix-*` 分支，对改完后的真实代码复跑检查与回放，通过后再提 PR |
-| `trimto check . --base origin/main` | **CI 成本拦截（约 2 秒，不调大模型）**：PR 新增高危浪费写法或模型单价暴涨（`>= 2×`）时直接拦截报错 |
-| `trimto compare` | **上线后账单核验**：对比发版前后 1–7 天日志，剔除流量涨跌与业务占比变化，判断是 `省钱已兑现`、`不及预期` 还是 `反而变贵 · 建议回滚` |
-| `trimto rules` | 查看当前生效的全部内置规则与本地自定义规则 |
+| `trimto [目录]` | 运行完整审计、缓存回放、质量评测并输出 PDF 报告 |
+| `trimto fix [编号]` | 按 `trimto/fix-*` 独立分支逐项落地验证并提 PR，不直推 `main` |
+| `trimto check . --base origin/main` | CI 成本检查（约 2 秒，`$0`），新增高危浪费或模型单价翻倍时拦截 |
+| `trimto compare` | 对比上线前后 1–7 天生产日志，剔除流量和结构变化后核验真实省钱效果 |
+| `trimto rules` | 查看当前生效的内置规则与本地插件规则 |
 
-### GitHub Actions 接入 PR 成本拦截（约 2 秒，免费）
+### GitHub Actions 接入（约 2 秒，`$0`）
 
 ```yaml
 # .github/workflows/trimto-check.yml
@@ -184,16 +178,16 @@ jobs:
 ```
 
 <details>
-<summary><strong>更多命令行参数 &amp; 脚本直接调用（不启动 Agent）</strong></summary>
+<summary><strong>更多参数与脚本直接调用</strong></summary>
 
 ```bash
-# 语言、Agent 选择与 PR 参数
-trimto --lang zh                                   # 中文报告与交互（默认英文）
-trimto --agent codex                               # 指定使用 claude | codex | agy
+# 语言、Agent 与 PR 选项
+trimto --lang zh                                   # 中文输出（默认英文）
+trimto --agent codex                               # 指定 claude | codex | agy
 trimto fix 3.1 --draft --base main                 # 将单项优化提交为 Draft PR
-trimto --dry-run                                   # 只打印最终命令与 MCP 配置，不真正启动
+trimto --dry-run                                   # 只打印最终命令与 MCP 配置，不启动进程
 
-# 纯脚本直接运行（不启动 Agent，零大模型费用）
+# 直接命令行运行（不启动 Agent，花费 $0）
 trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs --lang zh -o final.zh.pdf
 trimto audit . --static --lang zh -o static.zh.pdf
 trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z --lang zh -o post-deploy.zh.pdf
@@ -205,7 +199,7 @@ trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z --lang zh -
 <summary><strong>在现有 IDE / Agent 对话中接入（可选）</strong></summary>
 
 ```bash
-trimto setup   # 将 Skill 安装到用户目录（~/.claude / ~/.codex / ~/.agents），不污染业务仓库
+trimto setup   # 将 Skill 安装到用户目录（~/.claude / ~/.codex / ~/.agents）
 ```
 
 </details>
@@ -213,7 +207,7 @@ trimto setup   # 将 Skill 安装到用户目录（~/.claude / ~/.codex / ~/.age
 <details>
 <summary><strong>自定义模型价格</strong></summary>
 
-内置主流模型 2026 公开单价（含 OpenAI GPT-5/4o 及 Responses 2h/8h 后台折扣、Anthropic Claude 4.6/4.5 缓存读与 5m/1h 写入、Google Gemini、DeepSeek）。企业协议价或自建网关模型可在 `~/.config/trimto/prices.json` 本地覆盖。
+内置 OpenAI、Anthropic、Google Gemini 和 DeepSeek 的公开单价。如需覆盖为企业协议价或自定义费率，可在 `~/.config/trimto/prices.json` 中配置。
 
 </details>
 
@@ -221,16 +215,16 @@ trimto setup   # 将 Skill 安装到用户目录（~/.claude / ~/.codex / ~/.age
 
 ## 支持的技术栈与隐私说明
 
-- **代码框架**：TypeScript / JavaScript（Vercel AI SDK、OpenAI SDK、Anthropic SDK、Google GenAI / Vertex）与 Python（`openai`、`anthropic`、`google-genai`、`litellm`、`langchain` / `langgraph`、`pydantic-ai`）。
-- **日志格式**：CSV / JSONL（数据库导出或直接粘贴日志文本）、OpenTelemetry GenAI（`gen_ai.*` / `ai.*`）、Langfuse、PostHog（`$ai_generation`）、Helicone、Portkey。
-- **隐私承诺**：
-  - **完全本地运行**：没有云端后台，不上传任何遥测数据。
-  - **不碰密钥和生产库**：绝不读 `.env`，未经你确认绝不查数据库。
-  - **只看数字不看聊天内容**：算账和回放只用 Token 数量和耗时，不导出用户 Prompt 或模型回复正文。
-  - **防误提交 & 一键脱敏**：自动写好 `.trimto/.gitignore`，对外分享报告时加 `--share` 即可隐藏项目名与模块名。
+- **代码框架**：TypeScript/JavaScript（Vercel AI SDK、OpenAI SDK、Anthropic SDK、Google GenAI）与 Python（`openai`、`anthropic`、`google-genai`、`litellm`、`langchain`、`langgraph`、`pydantic-ai`）。
+- **日志格式**：CSV、JSONL、OpenTelemetry GenAI（`gen_ai.*`、`ai.*`）、Langfuse、PostHog（`$ai_generation`）、Helicone 与 Portkey。
+- **隐私说明**：
+  - 100% 本地运行，无云端后台，不上传任何遥测数据。
+  - 不读取 `.env` 密钥，未经确认不查数据库。
+  - 只使用 Token 数量和耗时等数值日志，不导出用户 Prompt 或模型回复正文。
+  - 自动生成 `.trimto/.gitignore`，对外分享报告时支持 `--share` 脱敏。
 
 ## 参与贡献与开源协议
 
-欢迎提新规则建议、报 Bug 或直接提 PR —— 见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [规则提案模板](./.github/ISSUE_TEMPLATE/rule-proposal.yml)。
+欢迎提规则建议、报 Bug 或直接提 PR，详见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [规则提案模板](./.github/ISSUE_TEMPLATE/rule-proposal.yml)。
 
 本项目基于 [Apache-2.0 协议](./LICENSE) 开源。
