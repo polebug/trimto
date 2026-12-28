@@ -464,6 +464,67 @@ export function extractCallArgsSlice(
   return extractBalancedDelimited(commentStrippedSource, lineStartOffset + openOffsetInHead, "(", ")", language);
 }
 
+/**
+ * Resolves a local variable's `[...]` or `{...}` initializer declared earlier inside the SAME
+ * enclosing function scope above `callLine` (stops at function/class boundaries so adjacent
+ * functions never bleed into each other).
+ */
+export function resolveLocalInitializerInFunction(
+  commentStrippedSource: string,
+  callLine: number,
+  varName: string,
+  language?: CodeLanguage,
+): string | null {
+  if (!/^[a-zA-Z_$][\w$]*$/.test(varName) || callLine < 2) return null;
+  const lines = commentStrippedSource.split(/\r?\n/);
+  const callIdx = Math.min(lines.length - 1, callLine - 1);
+  const callIndent = (lines[callIdx] ?? "").match(/^(\s*)/)?.[1]?.length ?? 0;
+
+  // Walk backwards to find enclosing function start line (stopping at function/def/class boundaries)
+  let scopeStartIdx = Math.max(0, callIdx - 80);
+  for (let i = callIdx - 1; i >= scopeStartIdx; i--) {
+    const line = lines[i] ?? "";
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (language === "py") {
+      const indent = line.match(/^(\s*)/)?.[1]?.length ?? 0;
+      if (indent < callIndent && /^(?:async\s+)?def\s+|^class\s+/.test(trimmed)) {
+        scopeStartIdx = i;
+        break;
+      }
+    } else if (/^(?:export\s+)?(?:async\s+)?function\b|^(?:export\s+)?const\s+[a-zA-Z_$][\w$]*\s*=\s*(?:async\s*)?\([^)]*\)\s*(?::[^=]+)?=>/.test(trimmed)) {
+      scopeStartIdx = i;
+      break;
+    }
+  }
+
+  // Compute exact char offsets for [scopeStartIdx, callIdx) (CRLF-safe)
+  const lineOffsets: number[] = [0];
+  for (let p = 0; p < commentStrippedSource.length; p++) {
+    if (commentStrippedSource.charCodeAt(p) === 10) lineOffsets.push(p + 1);
+  }
+  const startOff = lineOffsets[scopeStartIdx] ?? 0;
+  const endOff = lineOffsets[callIdx] ?? commentStrippedSource.length;
+  const scopeChunk = commentStrippedSource.slice(startOff, endOff);
+
+  const declRe =
+    language === "py"
+      ? new RegExp(`(?:^|\\n)[ \\t]*${varName}\\s*(?::[^=\\n]+)?=\\s*([\\[{])`, "g")
+      : new RegExp(`(?:^|\\n)[ \\t]*(?:(?:const|let|var)\\s+)?${varName}\\s*(?::[^=\\n]+)?=\\s*([\\[{])`, "g");
+
+  // Use the last declaration before callLine within the enclosing function
+  let lastOpenInScope = -1;
+  let openChar: "[" | "{" = "[";
+  let m: RegExpExecArray | null;
+  while ((m = declRe.exec(scopeChunk)) !== null) {
+    lastOpenInScope = m.index + m[0].length - 1;
+    openChar = m[1] === "{" ? "{" : "[";
+  }
+  if (lastOpenInScope < 0) return null;
+  const closeChar = openChar === "{" ? "}" : "]";
+  return extractBalancedDelimited(commentStrippedSource, startOff + lastOpenInScope, openChar, closeChar, language);
+}
+
 /** Splits the interior of a `[...]` or `{...}` literal into top-level comma-separated elements. */
 export function splitTopLevelElements(inner: string, language?: CodeLanguage): string[] {
   const items: string[] = [];
@@ -655,6 +716,7 @@ export function extractLoopScopeInfo(
   const callIndent = (lines[callIdx] ?? "").match(/^(\s*)/)?.[1]?.length ?? 0;
 
   let loopHeaderIdx = -1;
+  let isWhileLoop = false;
   const loopVars = new Set<string>();
 
   for (let i = callIdx; i >= Math.max(0, callIdx - 45); i--) {
@@ -669,6 +731,13 @@ export function extractLoopScopeInfo(
         if (pyFor) {
           loopHeaderIdx = i;
           for (const name of extractBindingNames(pyFor[1]!)) loopVars.add(name);
+          break;
+        }
+        const pyWhile = /^while\s+(.+):\s*$/.exec(trimmed);
+        if (pyWhile) {
+          loopHeaderIdx = i;
+          isWhileLoop = true;
+          for (const name of extractExprIdentifiers(pyWhile[1]!, language)) loopVars.add(name);
           break;
         }
         if (/^(?:async\s+)?def\s+|^class\s+/.test(trimmed)) break;
@@ -688,6 +757,14 @@ export function extractLoopScopeInfo(
       if (cFor) {
         loopHeaderIdx = i;
         loopVars.add(cFor[1]!);
+        break;
+      }
+
+      const jsWhile = /\bwhile\s*\(([^)]+)\)/.exec(line);
+      if (jsWhile) {
+        loopHeaderIdx = i;
+        isWhileLoop = true;
+        for (const name of extractExprIdentifiers(jsWhile[1]!, language)) loopVars.add(name);
         break;
       }
 
@@ -723,16 +800,32 @@ export function extractLoopScopeInfo(
         }
         const assign = /^\s*([a-zA-Z_][\w,\s]*)\s*=\s*(.+)$/.exec(line);
         if (assign && !line.includes("==")) {
-          const rhsIds = extractExprIdentifiers(assign[2]!, language);
-          if (rhsIds.some((id) => tainted.has(id))) {
+          const rhs = assign[2]!;
+          const rhsIds = extractExprIdentifiers(rhs, language);
+          // In while loops, any local assigned from a mutating/generator call (e.g. pop/next/get_next) is treated as loop-variant
+          const whileDynamicCall =
+            isWhileLoop &&
+            /\.(?:pop|popleft)\s*\(|\bnext\s*\(|\bget_next|\breadline\s*\(/.test(rhs);
+          if (whileDynamicCall || rhsIds.some((id) => tainted.has(id))) {
             for (const name of extractBindingNames(assign[1]!)) tainted.add(name);
           }
         }
       } else {
+        // Track mutated/reassigned variables inside while loops (`x = ...`, `x++`, `x += ...`)
+        if (isWhileLoop) {
+          const inc = /\b([a-zA-Z_$][\w$]*)\s*(?:\+\+|--|[+\-*/]=)/.exec(line);
+          if (inc) tainted.add(inc[1]!);
+          const popShift = /\b([a-zA-Z_$][\w$]*)\s*\.\s*(?:shift|pop|next)\s*\(/.exec(line);
+          if (popShift) tainted.add(popShift[1]!);
+        }
         const decl = /\b(?:const|let|var)\s+([^=;\n]+?)\s*=\s*([^;\n]+)/.exec(line);
         if (decl) {
-          const rhsIds = extractExprIdentifiers(decl[2]!, language);
-          if (rhsIds.some((id) => tainted.has(id))) {
+          const rhs = decl[2]!;
+          const rhsIds = extractExprIdentifiers(rhs, language);
+          const whileDynamicCall =
+            isWhileLoop &&
+            /\.(?:shift|pop|next)\s*\(|(?<!readFileSync|readFile|toString)\b(?:next\w*|dequeue|poll|fetchNext)\s*\(/i.test(rhs);
+          if (whileDynamicCall || rhsIds.some((id) => tainted.has(id))) {
             for (const name of extractBindingNames(decl[1]!)) tainted.add(name);
           }
         }
@@ -744,8 +837,9 @@ export function extractLoopScopeInfo(
     const trimmed = expr.trim();
     if (!trimmed) return false;
     if (isPureStringLiteral(trimmed, language)) return true;
-    // Without an identified loop header & loop variables, do not assume a dynamic expression is invariant
-    if (loopHeaderIdx < 0 || loopVars.size === 0) return false;
+    // Without an identified loop header, do not assume a dynamic expression is invariant
+    if (loopHeaderIdx < 0) return false;
+    if (!isWhileLoop && loopVars.size === 0) return false;
     const ids = extractExprIdentifiers(trimmed, language);
     return !ids.some((id) => tainted.has(id));
   };

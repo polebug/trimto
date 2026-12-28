@@ -474,6 +474,79 @@ export async function fnLong() {
         "utf8",
       );
 
+      // 2b) Local `messages` variable passed by reference (same-function resolution) MUST trigger L0-10,
+      // while separate functions with their own local `messages` variables remain isolated
+      writeFileSync(
+        join(dir, "ref-messages-cache.ts"),
+        `import Anthropic from '@anthropic-ai/sdk';
+const client = new Anthropic();
+
+export async function badReferencedMessages() {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'a', cache_control: { type: 'ephemeral', ttl: '5m' } }] },
+    { role: 'user', content: [{ type: 'text', text: 'b', cache_control: { type: 'ephemeral', ttl: '1h' } }] },
+  ];
+  return client.messages.create({ model: 'claude-sonnet-4-6', messages });
+}
+
+export async function cleanShortRef() {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'a', cache_control: { type: 'ephemeral', ttl: '5m' } }] },
+  ];
+  return client.messages.create({ model: 'claude-sonnet-4-6', messages });
+}
+
+export async function cleanLongRef() {
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'b', cache_control: { type: 'ephemeral', ttl: '1h' } }] },
+  ];
+  return client.messages.create({ model: 'claude-sonnet-4-6', messages });
+}
+`,
+        "utf8",
+      );
+
+      // 6c) L0-31 while-based retry loop with fixed buffer parameter MUST fire, while queue.shift() must NOT fire
+      writeFileSync(
+        join(dir, "while-retry-loop.ts"),
+        `import { readFileSync } from 'node:fs';
+import { generateText } from 'ai';
+
+export async function retryFixedBuffer(buffer: Buffer) {
+  let attempts = 0;
+  while (attempts++ < 3) {
+    try {
+      const b64 = buffer.toString('base64');
+      return await generateText({
+        model: 'openai/gpt-4o-mini',
+        messages: [{ role: 'user', content: [{ type: 'image', image: \`data:image/png;base64,\${b64}\` }] }],
+        telemetry: { functionId: 'while.retry.fixed' },
+      });
+    } catch {
+      // retry
+    }
+  }
+}
+
+export async function drainFileQueue(paths: string[]) {
+  while (paths.length > 0) {
+    try {
+      const nextPath = paths.shift()!;
+      const b64 = readFileSync(nextPath).toString('base64');
+      await generateText({
+        model: 'openai/gpt-4o-mini',
+        messages: [{ role: 'user', content: [{ type: 'image', image: \`data:image/png;base64,\${b64}\` }] }],
+        telemetry: { functionId: 'while.drain.distinct' },
+      });
+    } catch {
+      // continue
+    }
+  }
+}
+`,
+        "utf8",
+      );
+
       // 3) Python Anthropic request with quoted `"cache_control"` keys and 5m before 1h MUST trigger L0-10
       writeFileSync(
         join(dir, "py_cache.py"),
@@ -606,6 +679,28 @@ export async function askAboutManual(questions: string[]) {
         report.findings.some((f) => f.ruleId === "L0-10" && (f.featureKey === "adj.short" || f.featureKey === "adj.long")),
         false,
         "L0-10 must not combine breakpoints across separate adjacent functions",
+      );
+
+      // Referenced local `messages` array in same function MUST trigger L0-10, while isolated functions stay clean
+      assert.ok(
+        report.findings.some((f) => f.ruleId === "L0-10" && f.featureKey === "badReferencedMessages"),
+        "L0-10 must resolve locally declared `messages` referenced by the call",
+      );
+      assert.equal(
+        report.findings.some((f) => f.ruleId === "L0-10" && (f.featureKey === "cleanShortRef" || f.featureKey === "cleanLongRef")),
+        false,
+        "L0-10 must keep referenced local `messages` isolated per function",
+      );
+
+      // L0-31 while-based retry loop with fixed buffer MUST fire; while loop draining distinct queue items must NOT fire
+      assert.ok(
+        report.findings.some((f) => f.ruleId === "L0-31" && f.featureKey === "while.retry.fixed"),
+        "L0-31 must catch repeated base64 encoding of a fixed buffer inside a while-based retry loop",
+      );
+      assert.equal(
+        report.findings.some((f) => f.ruleId === "L0-31" && f.featureKey === "while.drain.distinct"),
+        false,
+        "L0-31 must NOT fire when a while loop shifts a different file path per iteration",
       );
 
       // Python quoted `"cache_control"` with 5m before 1h MUST trigger L0-10

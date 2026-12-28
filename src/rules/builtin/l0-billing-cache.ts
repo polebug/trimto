@@ -14,6 +14,7 @@ import {
   makePoolFinding,
   parseDurationSeconds,
   readProjectSource,
+  resolveLocalInitializerInFunction,
   spendForFeature,
   stripCodeComments,
   sumMicroUsd,
@@ -356,16 +357,41 @@ export const l010CacheBreakpointLimitAndTtlOrder: TrimToRule = defineRule({
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
       const src = stripCodeComments(raw, cs.language);
-      // Scope strictly to this single LLM call's balanced argument list so neighboring functions/requests never bleed
+      // Scope strictly to this single LLM call's balanced argument list (plus any locally declared
+      // tools/system/messages/options variables referenced by this call within the same function)
       const callArgs = extractCallArgsSlice(src, cs.line, cs.language, cs.operation);
       if (!callArgs) continue;
+
+      // Expand referenced local variable initializers in-place while preserving exact request order
+      let effectiveArgs = callArgs;
+      const singleArgVar = /^\(\s*(?:\*\*)?([a-zA-Z_$][\w$]*)\s*\)$/.exec(callArgs);
+      if (singleArgVar) {
+        const resolved = resolveLocalInitializerInFunction(src, cs.line, singleArgVar[1]!, cs.language);
+        if (resolved) effectiveArgs = `(${resolved})`;
+      } else {
+        // Resolve `messages: myMsgs`, shorthand `{ model, messages }`, or Python `messages=my_msgs`
+        effectiveArgs = effectiveArgs.replace(
+          /\b(tools|system|messages)\s*([:=])\s*([a-zA-Z_$][\w$]*)(?=\s*[,}\)])/g,
+          (full, key, sep, varName: string) => {
+            const resolved = resolveLocalInitializerInFunction(src, cs.line, varName, cs.language);
+            return resolved ? `${key}${sep} ${resolved}` : full;
+          },
+        );
+        effectiveArgs = effectiveArgs.replace(
+          /([{,\n]\s*)(tools|system|messages)(?=\s*[,}\n])/g,
+          (full, prefix: string, varName: string) => {
+            const resolved = resolveLocalInitializerInFunction(src, cs.line, varName, cs.language);
+            return resolved ? `${prefix}${varName}: ${resolved}` : full;
+          },
+        );
+      }
 
       const blocks: string[] = [];
       const keyRe = /(?:['"]?)(?:cacheControl|cache_control)(?:['"]?)\s*[:=]\s*\{/g;
       let m: RegExpExecArray | null;
-      while ((m = keyRe.exec(callArgs)) !== null) {
+      while ((m = keyRe.exec(effectiveArgs)) !== null) {
         const braceIdx = m.index + m[0].length - 1;
-        const obj = extractBalancedDelimited(callArgs, braceIdx, "{", "}", cs.language);
+        const obj = extractBalancedDelimited(effectiveArgs, braceIdx, "{", "}", cs.language);
         if (obj) blocks.push(obj);
       }
 

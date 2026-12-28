@@ -351,7 +351,7 @@ export const l031DuplicateAttachmentResubmission: TrimToRule = defineRule({
   evaluate(ctx) {
     const out = [];
     for (const cs of ctx.scan.callsites) {
-      if (cs.loopKind !== "item_loop" && cs.loopKind !== "retry_loop") continue;
+      if (cs.loopKind !== "item_loop" && cs.loopKind !== "retry_loop" && cs.loopKind !== "while_loop") continue;
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
       const src = stripCodeComments(raw, cs.language);
