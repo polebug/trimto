@@ -41,7 +41,7 @@
 > [!IMPORTANT]
 > **Production test (anonymized multi-agent SaaS, `$10k+/mo` LLM spend)**
 > - Found `L0` mid-run cache drops and `<5m` cache misses with zero prompt or UX changes.
-> - Verified `$1,300–$2,300/mo` in real savings across 6 critical cases, and blocked a `-91%` truncation change that failed all 6.
+> - Verified `$1,300–$2,300/mo` in real savings on core workflows while keeping response and conversation quality intact.
 
 ---
 
