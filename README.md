@@ -83,7 +83,7 @@ trimto
 
 ## How It Works
 
-LLMs are good at reading and editing code, but bad at token pricing and cache math. TrimTo splits the work:
+TrimTo pairs your local coding agent with a deterministic local engine, keeping code work separate from billing math and verification:
 
 <p align="center">
   <picture>
@@ -94,32 +94,41 @@ LLMs are good at reading and editing code, but bad at token pricing and cache ma
 </p>
 
 - **Your local coding agent** reads your log schemas, exports numeric traces after you approve, writes code fixes, builds test cases, and opens PRs.
-- **TrimTo's local engine** handles deterministic checks: AST scanning, token pricing, multi-day cache replay, quality gating, and post-deploy bill comparison.
+- **TrimTo's local engine** handles deterministic checks: AST scanning, token pricing, multi-day cache replay, response quality verification, and post-deploy bill comparison.
 
 ---
 
-## How TrimTo Ranks and Counts Savings
+## Audit Methodology and Quality Controls
 
-### 1. UX-first priority (`L0 → L1 → L2`)
+### 1. Risk Tiers (`L0 → L1 → L2`)
 
-Findings are ordered by risk to users so you fix pure waste first:
+Findings are strictly ordered by risk to end users so zero-risk waste is fixed before architectural or quality-sensitive changes:
 
 | Tier | User impact | Examples | Required check |
 |---|---|---|---|
 | **`L0`** | None (identical output) | Mid-run cache drops, `<5m` cache misses, duplicate calls, MCP double payloads, retry storms | Code + logs or `$0` replay |
 | **`L1`** | Architecture or latency | Volatile prompt prefixes, mutating tool lists, 20+ unused tools, per-item LLM loops | `$0` replay + smoke check |
-| **`L2`** | Output quality | Model downgrades, lower reasoning budgets, history trimming, step caps | Cache replay + live quality bench |
+| **`L2`** | Output quality | Model downgrades, lower reasoning budgets, history trimming, step caps | Cache replay + quality verification |
 
-### 2. Clear accounting (`E / S / A / B`)
+### 2. Cost Accounting Basis (`E / S / A / B`)
 
-TrimTo never guesses savings with arbitrary percentages. Every figure carries its source:
+Every cost figure carries its exact calculation basis instead of guessed percentages:
 
 - **`E` (Exact):** Direct waste proven by arithmetic, such as duplicate requests, failed 4xx retries, or Batch API discounts.
 - **`S` (Simulated):** Multi-day cache and TTL replay over historical timestamps (`$0`).
 - **`A` (Addressable pool):** Total spend affected by a finding, shown without guessed savings until tested.
 - **`B` (Benchmarked):** Production-calibrated savings from paired baseline vs. candidate runs.
 
-Before calculating savings, TrimTo also runs a **Ledger Health** check. It deduplicates telemetry, excludes fixed-quota subscriptions, separates unpriced custom models, and flags uninstrumented calls.
+Before computing savings, TrimTo runs a **Ledger Health** check to deduplicate telemetry, exclude fixed-quota subscriptions, separate unpriced custom models, and flag uninstrumented calls.
+
+### 3. Response Quality Verification (`trimto bench`)
+
+Any change affecting prompts, conversation history, or model selection is tested against real business cases before rollout:
+
+- **Paired A/B replay:** Runs your current baseline and candidate fixes side by side on identical inputs, comparing pass rate, latency, and cost per passed run.
+- **Structured assertions:** Verifies JSON validity, JSON Schema compliance, required tool calls, output constraints, and custom assertions.
+- **Critical-case gating:** Mark high-stakes scenarios `critical: true`. Any failure on a critical case blocks the candidate regardless of how cheap it is.
+- **Production calibration:** Scales sample results against your actual production cache hit rate and traffic slice to estimate realistic monthly savings.
 
 ---
 
