@@ -24,7 +24,8 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-data.mjs",
     "prepare": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --no-warnings --test dist/test/*.test.js",
+    "test": "npm run build && node --no-warnings --test \"dist/test/**/*.test.js\"",
+    "new-rule": "node scripts/new-rule.mjs",
     "demo": "npm run build && node dist/src/cli/index.js demo"
   },
   "dependencies": {

@@ -18,7 +18,16 @@ export {
 } from "./agent/launcher.js";
 export { scanRepository } from "./scanner/index.js";
 export { loadTraces, loadTracesFromText } from "./traces/index.js";
-export { runDetectors } from "./detectors/index.js";
+export { runDetectors, runDetectorsDetailed } from "./detectors/index.js";
+export {
+  type TrimToRule,
+  type TrimToRuleConfig,
+  type RuleLocalizedCopy,
+  defineRule,
+  isTrimToRule,
+} from "./rules/types.js";
+export { BUILTIN_RULES, STANDALONE_BUILTIN_RULES, getAllRules, findRuleById } from "./rules/registry.js";
+export { loadProjectRuleConfig, type LoadedProjectRules } from "./rules/loader.js";
 export { runAudit } from "./app/audit.js";
 export {
   runCodeCheck,

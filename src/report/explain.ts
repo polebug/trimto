@@ -1,5 +1,6 @@
 import type { EconomicEvidenceKind, Finding, UxSafetyLevel } from "../core/types.js";
-import { evidenceOf, uxLevelOf } from "../detectors/index.js";
+import { evidenceOf, uxLevelOf } from "../detectors/ranking.js";
+import { lookupRegisteredRuleCopy } from "../rules/copy-store.js";
 
 export type ReportLang = "en" | "zh";
 
@@ -166,6 +167,8 @@ export function getVerificationMeta(
   requiresBench = true,
 ): { gate: VerificationGate; note: string } {
   const gate: VerificationGate = uxLevel === "L0" && !requiresBench ? "infra" : "replay_required";
+  const reg = lookupRegisteredRuleCopy(rootKey, lang);
+  if (reg?.verifyNote) return { gate, note: reg.verifyNote };
   const table = lang === "zh" ? VERIFY_NOTES_ZH : VERIFY_NOTES_EN;
   const note =
     table[rootKey] ??
@@ -936,6 +939,15 @@ const ROOT_COPY_ZH: Record<string, RootCauseCopy> = {
 };
 
 export function getRootCauseCopy(rootKey: string, lang: ReportLang, fallbackTitle: string): RootCauseCopy {
+  const reg = lookupRegisteredRuleCopy(rootKey, lang);
+  if (reg) {
+    return {
+      title: reg.title,
+      mechanism: reg.mechanism,
+      actionSummary: reg.actionSummary,
+      steps: [...reg.steps],
+    };
+  }
   const table = lang === "zh" ? ROOT_COPY_ZH : ROOT_COPY_EN;
   return (
     table[rootKey] ?? {

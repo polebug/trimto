@@ -13,6 +13,7 @@ import {
   unavailable,
 } from "../core/types.js";
 import { runDetectorsDetailed } from "../detectors/index.js";
+import type { TrimToRule } from "../rules/types.js";
 import { scanRepository } from "../scanner/index.js";
 import { loadTraces, loadTracesFromText } from "../traces/index.js";
 
@@ -27,6 +28,8 @@ export interface RunAuditOptions {
   readonly priceCatalogPath?: string;
   readonly share?: boolean;
   readonly includeTests?: boolean;
+  readonly customRules?: readonly TrimToRule[];
+  readonly disabledRuleIds?: readonly string[];
 }
 
 export function loadBenchResults(paths: string[]): BenchResult[] {
@@ -157,6 +160,7 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
       traces.toolEvents,
       catalog,
       traces.windowDays,
+      { customRules: opts.customRules, disabledRuleIds: opts.disabledRuleIds },
     );
     const calibratedVerifications = verifications?.map((v) =>
       recalibrateBenchResultWithLedger(v, ledger, traces.toolEvents, findings, traces.windowDays),
@@ -198,7 +202,14 @@ export function runAudit(opts: RunAuditOptions): AuditReport {
   } else {
     const emptyLedger = emptyLedgerAggregation();
     const windowDays = opts.windowDays ?? 14;
-    const { findings, ledgerHealthIssues } = runDetectorsDetailed(scan, emptyLedger, [], catalog, windowDays);
+    const { findings, ledgerHealthIssues } = runDetectorsDetailed(
+      scan,
+      emptyLedger,
+      [],
+      catalog,
+      windowDays,
+      { customRules: opts.customRules, disabledRuleIds: opts.disabledRuleIds },
+    );
     const ledgerHealth: LedgerHealthSummary = {
       ...emptyLedger.ledgerHealth,
       uninstrumentedCallsites: scan.callsites.filter((c) => !c.hasTelemetry).length,

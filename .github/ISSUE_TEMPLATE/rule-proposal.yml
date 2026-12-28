@@ -1,0 +1,59 @@
+name: Rule Proposal
+description: Propose a new LLM cost-optimization detection rule for TrimTo (L0, L1, or L2)
+title: "[Rule Proposal]: "
+labels: ["rule-proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing a new TrimTo rule! Please keep proposals concrete, evidence-backed, and respectful of user experience.
+  - type: dropdown
+    id: ux_level
+    attributes:
+      label: UX Safety Tier
+      description: How does fixing this issue affect answer quality or user experience?
+      options:
+        - "L0 — Zero UX Risk / Quality-Improving (lossless, billing/cache bugs, error storms, async tiers)"
+        - "L1 — Low-Risk Architectural Tradeoff (needs Replay / Bench verification)"
+        - "L2 — UX / Quality-Sensitive (ranked last, spend-pool only until paired Bench passes)"
+    validations:
+      required: true
+  - type: dropdown
+    id: evidence
+    attributes:
+      label: Economic Evidence Kind
+      description: How should TrimTo calculate the dollar impact before Bench verification?
+      options:
+        - "E — Exact Counterfactual (deterministic billing/token math)"
+        - "S — Simulated Timeline (stateful cache/TTL/prefix replay)"
+        - "A — Addressable Spend Pool (no estimated savings until verified)"
+        - "L — Ledger Health (billing/telemetry integrity, excluded from savings)"
+    validations:
+      required: true
+  - type: input
+    id: providers
+    attributes:
+      label: Target Providers / SDKs
+      placeholder: "e.g., Anthropic, OpenAI Responses, Gemini, Vercel AI SDK, MCP"
+    validations:
+      required: true
+  - type: textarea
+    id: mechanism
+    attributes:
+      label: Mechanism & Detection Signals (AST + Runtime Trace)
+      description: What exact code patterns and/or runtime trace fields prove this issue?
+      placeholder: "Explain the exact AST signal, trace fields, and counterfactual formula."
+    validations:
+      required: true
+  - type: textarea
+    id: false_positives
+    attributes:
+      label: False-Positive Guards & Counterexamples
+      description: Under what conditions MUST this rule stay silent? Include any counterexample where applying the fix would increase cost or degrade quality.
+    validations:
+      required: true
+  - type: textarea
+    id: sample_trace
+    attributes:
+      label: Anonymized Example (Code Snippet or Trace Row)
+      description: Optional minimal anonymized snippet showing the issue. Never paste secrets or private customer data.

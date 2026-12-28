@@ -42,6 +42,8 @@ import {
   renderReplayTerminal,
   renderScanTerminal,
 } from "../report/render-terminal.js";
+import { loadProjectRuleConfig } from "../rules/loader.js";
+import { BUILTIN_RULES, getAllRules } from "../rules/registry.js";
 import { scanRepository } from "../scanner/index.js";
 import { loadTraces } from "../traces/index.js";
 import { type HostClient, setupHostIntegrations } from "./setup-host.js";
@@ -103,6 +105,7 @@ function parseArgs(argv: string[]): {
     "replay",
     "bench",
     "compare",
+    "rules",
     "mcp",
     "setup",
     "setup-host",
@@ -190,6 +193,7 @@ Headless / CI Commands (deterministic, $0 LLM cost, no agent spawned):
   trimto bench [path] [--config <file>]  Gate 2: Isolated quality A/B benchmark with critical-case hard veto
   trimto compare --traces <f> --split-at <ISO>   Headless Before vs After bill verification (or --before/--after)
   trimto scan [path]                     Fast read-only AST inventory of LLM callsites & log sources
+  trimto rules [path]                    List all active built-in & local plugin rules (L0 -> L1 -> L2)
   trimto init [path]                     Scaffold trimto-replay.yaml & trimto.yaml + .trimto/cases.jsonl
   trimto demo [-o demo.pdf]              10s offline multi-language showcase (zero API keys)
   trimto setup [--scope user|project]    Install host Skill & print MCP snippet for IDE agents
@@ -377,6 +381,69 @@ async function main(): Promise<void> {
 
   const targetPath = resolve(positionals[0] && isExistingDir(resolve(positionals[0])) ? positionals[0] : process.cwd());
 
+  if (command === "rules") {
+    const ruleConfig = await loadProjectRuleConfig(targetPath);
+    const active = getAllRules({
+      customRules: ruleConfig.customRules,
+      disabledRuleIds: ruleConfig.disabledRuleIds,
+    });
+    const customIds = new Set(ruleConfig.customRules.map((r) => r.ruleId));
+    if (flags.json) {
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            total: active.length,
+            builtinCount: BUILTIN_RULES.length,
+            customCount: ruleConfig.customRules.length,
+            disabledRuleIds: ruleConfig.disabledRuleIds,
+            loadedSources: ruleConfig.loadedSources,
+            warnings: ruleConfig.warnings,
+            rules: active.map((r) => ({
+              ruleId: r.ruleId,
+              rootKey: r.rootKey,
+              uxLevel: r.uxLevel,
+              defaultEvidence: r.defaultEvidence,
+              isLedgerHealth: Boolean(r.isLedgerHealth),
+              category: r.category,
+              providers: r.providers,
+              source: customIds.has(r.ruleId) ? "custom" : "builtin",
+              title: r.copy[lang].title,
+            })),
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return;
+    }
+    process.stdout.write(
+      `TrimTo Rules · ${active.length} active (${BUILTIN_RULES.length} built-in, ${ruleConfig.customRules.length} local plugin${ruleConfig.disabledRuleIds.length > 0 ? `, ${ruleConfig.disabledRuleIds.length} disabled` : ""})\n\n`,
+    );
+    for (const tier of ["L0", "L1", "L2"] as const) {
+      const tierRules = active
+        .filter((r) => r.uxLevel === tier && !r.isLedgerHealth)
+        .sort((a, b) => a.ruleId.localeCompare(b.ruleId));
+      if (tierRules.length === 0) continue;
+      process.stdout.write(`${tier} (${tierRules.length}):\n`);
+      for (const r of tierRules) {
+        const tag = customIds.has(r.ruleId) ? " [plugin]" : "";
+        process.stdout.write(
+          `  ${r.ruleId.padEnd(7)} [${r.defaultEvidence}] ${r.copy[lang].title}${tag}\n`,
+        );
+      }
+      process.stdout.write("\n");
+    }
+    const ledgerRules = active.filter((r) => r.isLedgerHealth);
+    if (ledgerRules.length > 0) {
+      process.stdout.write(`LEDGER HEALTH (${ledgerRules.length}):\n`);
+      for (const r of ledgerRules) {
+        process.stdout.write(`  ${r.ruleId.padEnd(7)} [L] ${r.copy[lang].title}\n`);
+      }
+    }
+    for (const w of ruleConfig.warnings) process.stderr.write(`⚠ ${w}\n`);
+    return;
+  }
+
   if (command === "scan") {
     const scan = scanRepository(targetPath, { includeTests });
     if (flags.json) {
@@ -536,6 +603,8 @@ async function main(): Promise<void> {
     }
 
     const started = performance.now();
+    const ruleConfig = await loadProjectRuleConfig(targetPath);
+    for (const w of ruleConfig.warnings) process.stderr.write(`⚠ ${w}\n`);
     const scan = scanRepository(targetPath, { includeTests });
     const windowDays = typeof flags.window === "string" ? Number(flags.window) : undefined;
     const report = runAudit({
@@ -547,6 +616,8 @@ async function main(): Promise<void> {
       windowDays: windowDays && Number.isFinite(windowDays) ? windowDays : undefined,
       share,
       includeTests,
+      customRules: ruleConfig.customRules,
+      disabledRuleIds: ruleConfig.disabledRuleIds,
     });
     const elapsedMs = Math.round(performance.now() - started);
 

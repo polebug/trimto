@@ -14,6 +14,7 @@ import { loadReplayConfig, runReplay } from "../replay/index.js";
 import { exportHtmlToPdf } from "../report/pdf.js";
 import { renderAuditHtml, renderAuditMarkdown } from "../report/render-audit.js";
 import { renderCompareHtml, renderCompareMarkdown } from "../report/render-compare.js";
+import { loadProjectRuleConfig } from "../rules/loader.js";
 import { scanRepository } from "../scanner/index.js";
 import { loadTraces } from "../traces/index.js";
 
@@ -262,6 +263,7 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
     const replayPaths = Array.isArray(args.replayPaths)
       ? args.replayPaths.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
       : undefined;
+    const ruleConfig = await loadProjectRuleConfig(repoPath);
     const report = runAudit({
       projectPath: repoPath,
       tracesPath: typeof args.tracesPath === "string" ? args.tracesPath : undefined,
@@ -270,6 +272,8 @@ async function executeMcpTool(toolName: string, args: Record<string, unknown>): 
       replayPaths,
       windowDays: typeof args.windowDays === "number" ? args.windowDays : undefined,
       share: Boolean(args.share),
+      customRules: ruleConfig.customRules,
+      disabledRuleIds: ruleConfig.disabledRuleIds,
     });
 
     let exportedPath: string | undefined;
