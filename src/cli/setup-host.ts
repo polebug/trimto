@@ -54,7 +54,7 @@ export function setupHostIntegrations(opts: {
   }
 
   const globalTrimtoBin = findBinaryOnPath("trimto");
-  const mcpCmd = globalTrimtoBin ? "trimto mcp" : "npx -y github:polebug/trimto mcp";
+  const mcpCmd = globalTrimtoBin ? "trimto mcp" : "npx -y trimto mcp";
 
   const mcpCliCommands = [
     `claude mcp add trimto -- ${mcpCmd}   # Claude Code`,
@@ -67,7 +67,7 @@ export function setupHostIntegrations(opts: {
       mcpServers: {
         trimto: globalTrimtoBin
           ? { command: "trimto", args: ["mcp"] }
-          : { command: "npx", args: ["-y", "github:polebug/trimto", "mcp"] },
+          : { command: "npx", args: ["-y", "trimto", "mcp"] },
       },
     },
     null,

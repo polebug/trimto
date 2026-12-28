@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/trimto"><img src="https://img.shields.io/npm/v/trimto?style=flat-square&color=171613" alt="npm version" /></a>
   <a href="https://github.com/polebug/trimto/actions/workflows/ci.yml"><img src="https://github.com/polebug/trimto/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-FF5E18?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.18-475569?style=flat-square" alt="Node >= 22.18" />
@@ -61,13 +62,13 @@ AI Agent 工具越接越多、上下文越来越长，大模型账单往往涨�
 需要 **Node.js 22.18+**，以及本机已登录的 **Claude Code**、**Codex CLI** 或 **agy** 之一。默认输出英文，加 `--lang zh` 切换中文。
 
 ```bash
-npm i -g github:polebug/trimto
+npm i -g trimto
 cd your-ai-repo
 trimto --lang zh
 ```
 
 > [!TIP]
-> 想先离线看一份完整样例报告？运行 `trimto demo --lang zh -o trimto-demo.zh.pdf`。它使用内置模拟数据，不需要 Agent CLI，也不调用真实模型。
+> 不安装也想先离线看一份完整样例报告？运行 `npx trimto demo --lang zh -o trimto-demo.zh.pdf`。它使用内置模拟数据，不需要 Agent CLI，也不调用真实模型。
 
 **运行 `trimto` 后的四步流程：**
 1. 自动连接本机已装的 Agent CLI 并挂好只读工具，不用手动改配置。
@@ -168,7 +169,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npx github:polebug/trimto check . --base origin/${{ github.base_ref }} --fail-on high --format markdown --lang zh
+      - run: npx trimto check . --base origin/${{ github.base_ref }} --fail-on high --format markdown --lang zh
 ```
 
 <details>

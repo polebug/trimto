@@ -1,8 +1,30 @@
 {
   "name": "trimto",
   "version": "0.1.0",
-  "description": "Local-first LLM cost diagnosis and cost-vs-quality replay verification for production AI engineering codebases (TypeScript & Python), with MCP & skills for Claude Code, Codex CLI, and agy.",
+  "description": "Audit LLM spend across code and logs, verify savings with real-log replay, and protect answer quality.",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/polebug/trimto#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/polebug/trimto.git"
+  },
+  "bugs": {
+    "url": "https://github.com/polebug/trimto/issues"
+  },
+  "keywords": [
+    "llm",
+    "ai-agents",
+    "cost-optimization",
+    "prompt-caching",
+    "token-audit",
+    "llm-observability",
+    "mcp",
+    "claude-code",
+    "codex"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
@@ -22,7 +44,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-data.mjs",
-    "prepare": "npm run build",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --no-warnings --test \"dist/test/**/*.test.js\"",
     "new-rule": "node scripts/new-rule.mjs",

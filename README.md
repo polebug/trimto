@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/trimto"><img src="https://img.shields.io/npm/v/trimto?style=flat-square&color=171613" alt="npm version" /></a>
   <a href="https://github.com/polebug/trimto/actions/workflows/ci.yml"><img src="https://github.com/polebug/trimto/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-FF5E18?style=flat-square" alt="Apache-2.0 License" /></a>
   <img src="https://img.shields.io/badge/Node-%3E%3D22.18-475569?style=flat-square" alt="Node >= 22.18" />
@@ -61,13 +62,13 @@ As AI agents add more tools and longer contexts, LLM bills grow quickly. TrimTo 
 Requires **Node.js 22.18+** and one local coding agent CLI (**Claude Code**, **Codex CLI**, or **agy**).
 
 ```bash
-npm i -g github:polebug/trimto
+npm i -g trimto
 cd your-ai-repo
 trimto
 ```
 
 > [!TIP]
-> Want to preview a full report offline first? Run `trimto demo -o trimto-demo.pdf`. It uses built-in sample data and needs no agent CLI or live model calls.
+> Want to preview a full report offline without installing first? Run `npx trimto demo -o trimto-demo.pdf`. It uses built-in sample data and needs no agent CLI or live model calls.
 
 **What happens when you run `trimto`:**
 1. Connects to your local agent CLI and wires TrimTo's read-only tools automatically, with no manual config editing.
@@ -168,7 +169,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npx github:polebug/trimto check . --base origin/${{ github.base_ref }} --fail-on high --format markdown
+      - run: npx trimto check . --base origin/${{ github.base_ref }} --fail-on high --format markdown
 ```
 
 <details>
