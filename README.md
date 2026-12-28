@@ -53,7 +53,7 @@ TrimTo brings four engineering safeguards into one local workflow:
 
 1. **Battle-tested audit rules.** 84 built-in rules cover real LLM cost leaks across prompt caching, MCP and tool payloads, agent loops, RAG pipelines, multimodal inputs, retries, and model selection. Findings are ranked `L0 → L1 → L2` so you fix zero-risk waste first.
 2. **Clear, actionable audit reports.** TrimTo maps production spend directly to modules and code callsites, showing before-and-after spend ranges, exact accounting basis, and concrete fixes in a shareable PDF report.
-3. **Real-log replay verification.** Instead of guessing savings percentages, TrimTo replays your multi-day historical logs locally (`$0`) to measure how cache hit rates and TTLs actually behave before you change production.
+3. **Real-log replay verification.** Instead of guessing savings percentages, TrimTo replays your multi-day historical logs locally (offline, no LLM calls) to measure how cache hit rates and TTLs actually behave before you change production.
 4. **Conversation quality control.** Any change that touches prompts, history, or models is benchmarked against real business cases, ensuring response accuracy and conversation quality do not drop before a PR merges.
 
 ---
@@ -77,7 +77,7 @@ trimto
 3. It asks once before exporting numeric usage logs. You can approve export, pass a local CSV/JSONL file, or run a code-only scan.
 4. It runs the audit, replays multi-day cache behavior locally, runs quality benchmarks on critical cases, and writes one PDF report to `.trimto/reports/`.
 
-**Cost of running TrimTo:** Audit, cache replay (`replay`), CI checks (`check`), and post-deploy comparison (`compare`) run locally at `$0`. Only quality benchmarks (`bench`) call live models, protected by a `--budget` cap (default `$5`).
+**Cost of running TrimTo:** Audit, cache replay (`replay`), CI checks (`check`), and post-deploy comparison (`compare`) run offline with no LLM API cost. Only response quality verification (`bench`) calls live models, protected by a `--budget` cap (default `$5`).
 
 ---
 
@@ -106,8 +106,8 @@ Findings are strictly ordered by risk to end users so zero-risk waste is fixed b
 
 | Tier | User impact | Examples | Required check |
 |---|---|---|---|
-| **`L0`** | None (identical output) | Mid-run cache drops, `<5m` cache misses, duplicate calls, MCP double payloads, retry storms | Code + logs or `$0` replay |
-| **`L1`** | Architecture or latency | Volatile prompt prefixes, mutating tool lists, 20+ unused tools, per-item LLM loops | `$0` replay + smoke check |
+| **`L0`** | None (identical output) | Mid-run cache drops, `<5m` cache misses, duplicate calls, MCP double payloads, retry storms | Code + logs or offline cache replay |
+| **`L1`** | Architecture or latency | Volatile prompt prefixes, mutating tool lists, 20+ unused tools, per-item LLM loops | Offline cache replay + smoke check |
 | **`L2`** | Output quality | Model downgrades, lower reasoning budgets, history trimming, step caps | Cache replay + quality verification |
 
 ### 2. Cost Accounting Basis (`E / S / A / B`)
@@ -115,7 +115,7 @@ Findings are strictly ordered by risk to end users so zero-risk waste is fixed b
 Every cost figure carries its exact calculation basis instead of guessed percentages:
 
 - **`E` (Exact):** Direct waste proven by arithmetic, such as duplicate requests, failed 4xx retries, or Batch API discounts.
-- **`S` (Simulated):** Multi-day cache and TTL replay over historical timestamps (`$0`).
+- **`S` (Simulated):** Multi-day cache and TTL replay over historical timestamps (offline, no LLM calls).
 - **`A` (Addressable pool):** Total spend affected by a finding, shown without guessed savings until tested.
 - **`B` (Benchmarked):** Production-calibrated savings from paired baseline vs. candidate runs.
 
@@ -164,11 +164,11 @@ npm run new-rule -- --id L0-42 --slug my-cost-rule --tier L0 --basis E
 |---|---|
 | `trimto [path]` | Run the full audit, cache replay, quality bench, and PDF report |
 | `trimto fix [target]` | Roll out verified fixes one PR at a time on `trimto/fix-*` branches (never pushes to `main`) |
-| `trimto check . --base origin/main` | Fast CI cost-regression check (`~2s`, `$0`); exits `1` on high regressions or `>= 2×` pricier models |
+| `trimto check . --base origin/main` | Fast CI cost-regression check (`~2s`, offline); exits `1` on high regressions or `>= 2×` pricier models |
 | `trimto compare` | Compare 24h–7d production traces before and after deploy, normalized for traffic and mix shift |
 | `trimto rules` | List all active built-in and local plugin rules |
 
-### GitHub Actions PR guard (`~2s`, `$0`)
+### GitHub Actions PR guard (`~2s`, no LLM calls)
 
 ```yaml
 # .github/workflows/trimto-check.yml
@@ -195,7 +195,7 @@ trimto --agent codex                               # Choose agent CLI: claude | 
 trimto fix 3.1 --draft --base main                 # Open one fix as a Draft PR
 trimto --dry-run                                   # Print the resolved command and MCP config without launching
 
-# Direct CLI commands (no agent spawned, $0)
+# Direct CLI commands (no agent spawned, no LLM calls)
 trimto audit . --traces traces.csv --replay .trimto/replays --bench .trimto/runs -o final.pdf
 trimto audit . --static -o static-audit.pdf
 trimto compare --traces prod-14d.csv --split-at 2026-12-27T12:00:00Z -o post-deploy.pdf
