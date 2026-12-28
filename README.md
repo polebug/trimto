@@ -75,7 +75,7 @@ trimto
 3. Asks once before exporting numeric usage logs. You can approve export, pass a local CSV or JSONL file, or run a code-only scan.
 4. Runs the code-and-log audit, replays multi-day cache behavior locally, benchmarks quality on critical cases, and writes one PDF report to `.trimto/reports/`.
 
-**Running cost:** Audit, cache replay, CI checks, and post-deploy comparison run offline with no LLM API cost. Only response quality verification (`trimto bench`) calls live models, capped by `--budget` (default `$5`).
+**Running cost:** Audit, cache replay, CI checks, and post-deploy comparison run offline with no LLM API cost. Only response quality verification (`trimto bench`) calls live models, capped by `budgetUsd` in `trimto.yaml` (default `$2`, overridable via `--budget`).
 
 ---
 

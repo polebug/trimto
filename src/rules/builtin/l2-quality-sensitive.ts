@@ -2,6 +2,7 @@ import { type TrimToRule, defineRule } from "../types.js";
 import {
   cacheHitRateOf,
   cashEventsOf,
+  extractCallArgsSlice,
   featureKeyForCallsite,
   findMatchLine,
   getLineWindow,
@@ -135,18 +136,27 @@ export const l207ExcessiveMaxOutputTokens: TrimToRule = defineRule({
     for (const g of ctx.groups) {
       const cs = g.callsite;
       if (!cs) continue;
-      const raw = readProjectSource(ctx, cs.file);
-      if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 8, 22);
-      const m = /(?:max_output_tokens|max_completion_tokens|maxOutputTokens|maxTokens)\s*:\s*(\d[\d_]*)/.exec(win);
-      if (!m) continue;
-      const cap = Number(m[1]!.replace(/_/g, ""));
+      let cap = cs.maxTokens;
+      if (cap === undefined) {
+        const raw = readProjectSource(ctx, cs.file);
+        if (!raw) continue;
+        const src = stripCodeComments(raw, cs.language);
+        const win = extractCallArgsSlice(src, cs.line, cs.language, cs.operation) ?? getLineWindow(src, cs.line, 8, 22);
+        const m = /(?:['"]?)(?:max_output_tokens|max_completion_tokens|maxOutputTokens|maxTokens|max_tokens)(?:['"]?)\s*[:=]\s*(\d[\d_]*)/.exec(
+          win,
+        );
+        if (!m) continue;
+        cap = Number(m[1]!.replace(/_/g, ""));
+      }
       if (cap < 16_000) continue;
 
       const cash = cashEventsOf(g);
       if (cash.length < 10) continue;
-      const outs = cash.map((e) => e.event.outputTokens + e.event.reasoningTokens).sort((a, b) => a - b);
+      // Canonical `outputTokens` is already inclusive of reasoning tokens across OpenAI/Anthropic/Gemini;
+      // use Math.max defensively instead of summing to avoid double-counting reasoning tokens.
+      const outs = cash
+        .map((e) => Math.max(e.event.outputTokens, e.event.reasoningTokens))
+        .sort((a, b) => a - b);
       const p95 = outs[Math.floor(outs.length * 0.95)] ?? 0;
       if (p95 >= cap * 0.1) continue;
 
@@ -277,7 +287,7 @@ export const l211ClearThinkingHistoryPool: TrimToRule = defineRule({
     for (const g of ctx.groups) {
       if (g.callsite) {
         const src = readProjectSource(ctx, g.callsite.file);
-        if (src && /clear_thinking/.test(stripCodeComments(src))) continue;
+        if (src && /clear_thinking/.test(stripCodeComments(src, g.callsite.language))) continue;
       }
       const anth = cashEventsOf(g).filter((e) => e.event.provider === "anthropic" && e.event.reasoningTokens > 0 && Boolean(e.event.traceId));
       if (anth.length < 12) continue;
@@ -358,12 +368,12 @@ export const l212LossyToolOutputTruncationPool: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const pat = /JSON\.stringify\s*\([^)\n]{1,60}\)\s*\.\s*(?:slice|substring)\s*\(\s*0\s*,\s*\d[\d_]*\s*\)/;
       const line = findMatchLine(src, pat);
       if (line < 0) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l212LossyToolOutputTruncationPool,
@@ -426,12 +436,12 @@ export const l213ImageResolutionDownscalingPool: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const pat = /(?:detail|mediaResolution|media_resolution)\s*:\s*['"]high['"]/;
       const line = findMatchLine(src, pat);
       if (line < 0) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l213ImageResolutionDownscalingPool,
@@ -494,13 +504,13 @@ export const l214VideoFpsAudioReductionPool: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const m = /\b(?:fps|frameRate|framesPerSecond)\s*[:=]\s*(\d+(?:\.\d+)?)/.exec(src);
       if (!m || Number(m[1]!) < 2) continue;
       if (!/video|frame|mp4|webm|media/i.test(src)) continue;
 
       const line = findMatchLine(src, /\b(?:fps|frameRate|framesPerSecond)\s*[:=]\s*\d+/);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l214VideoFpsAudioReductionPool,
@@ -566,13 +576,13 @@ export const l217AggressiveSemanticCacheRisk: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const m = /(?:cosineSimilarity|semanticCache|similarity)\s*(?:>=|>)\s*(0\.\d+)/.exec(src);
       if (!m || Number(m[1]!) > 0.92) continue;
       if (/tenantId|tenant_id|orgId|org_id|workspaceId|brandId/.test(src)) continue;
 
       const line = findMatchLine(src, /(?:cosineSimilarity|semanticCache|similarity)\s*(?:>=|>)\s*0\.\d+/);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l217AggressiveSemanticCacheRisk,

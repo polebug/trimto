@@ -57,12 +57,12 @@ export const l102MutatedHistoryAppendOnly: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 24, 14);
       const mutates = /(?:messages|history)\.map\s*\([^)]*=>[\s\S]{0,220}content\s*:\s*(?:`[^`]*\$\{|\w+\.replace\s*\()/.test(win);
       if (!mutates) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l102MutatedHistoryAppendOnly,
@@ -123,12 +123,12 @@ export const l105DeferredToolLoadingConfig: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const matches = [...src.matchAll(/defer_loading\s*:\s*false\b/g)];
       if (matches.length < 3) continue;
 
       const line = findMatchLine(src, /defer_loading\s*:\s*false\b/);
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l105DeferredToolLoadingConfig,
@@ -264,7 +264,7 @@ export const l107CodeModeDeterministicTransform: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 18, 22);
       const hasData = /JSON\.stringify\s*\(|csvText|rawRows|tableData/i.test(win);
       const hasDeterministicPrompt =
@@ -273,7 +273,7 @@ export const l107CodeModeDeterministicTransform: TrimToRule = defineRule({
         );
       if (!hasData || !hasDeterministicPrompt) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l107CodeModeDeterministicTransform,
@@ -408,12 +408,23 @@ export const l110RecoverableToolResultOffload: TrimToRule = defineRule({
     for (const g of ctx.groups) {
       const largeTools = g.toolEvents.filter((te) => (te.outputBytes ?? 0) >= 20_000 && Boolean(te.traceId));
       if (largeTools.length === 0) continue;
-      const stepsByTrace = new Map<string, number>();
+      const llmTimesByTrace = new Map<string, number[]>();
       for (const pe of cashEventsOf(g)) {
         if (!pe.event.traceId) continue;
-        stepsByTrace.set(pe.event.traceId, (stepsByTrace.get(pe.event.traceId) ?? 0) + 1);
+        const list = llmTimesByTrace.get(pe.event.traceId);
+        if (list) list.push(pe.event.timestampMs);
+        else llmTimesByTrace.set(pe.event.traceId, [pe.event.timestampMs]);
       }
-      const qualifying = largeTools.filter((te) => (stepsByTrace.get(te.traceId!) ?? 0) >= 5);
+      // Count downstream LLM turns strictly AFTER each tool result's timestamp
+      const qualifying = largeTools.filter((te) => {
+        const times = llmTimesByTrace.get(te.traceId!);
+        if (!times || times.length < 4) return false;
+        let downstream = 0;
+        for (const ts of times) {
+          if (ts > te.timestampMs) downstream += 1;
+        }
+        return downstream >= 4;
+      });
       if (qualifying.length < 2) continue;
 
       const spend = sumMicroUsd(cashEventsOf(g));
@@ -421,7 +432,7 @@ export const l110RecoverableToolResultOffload: TrimToRule = defineRule({
         makePoolFinding({
           rule: l110RecoverableToolResultOffload,
           featureKey: g.featureKey,
-          title: `${qualifying.length} large (>=20KB) tool outputs carried across >=5-step runs (recoverable offload candidate)`,
+          title: `${qualifying.length} large (>=20KB) tool outputs carried across >=4 downstream turns (recoverable offload candidate)`,
           severity: spend >= 5_000_000 ? "high" : "medium",
           spendMicroUsd: spend > 0 ? spend : null,
           codeRefs: g.callsite ? [{ file: g.callsite.file, line: g.callsite.line, symbol: g.callsite.enclosingFunction }] : [],
@@ -476,13 +487,13 @@ export const l111StatefulSessionPointerCheck: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 12, 24);
       const hasPointer = /previous_response_id|previousResponseId|previous_interaction_id/.test(win);
       const hasFullHistory = /\b(?:input|messages)\s*:\s*(?:\[\s*\.\.\.(?:messages|history)|messages\b|history\b|allMessages\b)/.test(win);
       if (!hasPointer || !hasFullHistory) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l111StatefulSessionPointerCheck,
@@ -542,7 +553,7 @@ export const l112RecoverableToolHistoryClearing: TrimToRule = defineRule({
     for (const g of ctx.groups) {
       if (g.callsite) {
         const src = readProjectSource(ctx, g.callsite.file);
-        if (src && /clear_tool_uses/.test(stripCodeComments(src))) continue;
+        if (src && /clear_tool_uses/.test(stripCodeComments(src, g.callsite.language))) continue;
       }
       const anth = cashEventsOf(g).filter((e) => e.event.provider === "anthropic" && Boolean(e.event.traceId));
       if (anth.length < 30) continue;
@@ -623,7 +634,7 @@ export const l113NativeStructuredOutputMissing: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 18, 28);
       if (/response_format|responseJsonSchema|output_config|Output\.object|generateObject|with_structured_output|json_schema/.test(win)) {
         continue;
@@ -632,7 +643,7 @@ export const l113NativeStructuredOutputMissing: TrimToRule = defineRule({
       const manualParse = /JSON\.parse\s*\(|json\.loads\s*\(|\.replace\s*\(\s*\/```json/i.test(win);
       if (!proseJson || !manualParse) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l113NativeStructuredOutputMissing,
@@ -692,7 +703,7 @@ export const l115GeminiExplicitCacheRoi: TrimToRule = defineRule({
     for (const g of ctx.groups) {
       if (g.callsite) {
         const src = readProjectSource(ctx, g.callsite.file);
-        if (src && /cachedContent/.test(stripCodeComments(src))) continue;
+        if (src && /cachedContent/.test(stripCodeComments(src, g.callsite.language))) continue;
       }
       const gem = cashEventsOf(g).filter((e) => e.event.provider === "google");
       if (gem.length < 30) continue;

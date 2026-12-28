@@ -359,6 +359,7 @@ interface EffectiveRowEconomics {
     | "exact_or_sim"
     | "pool_only"
     | "none";
+  readonly verificationSource?: "dual_gate" | "replay" | "bench" | "exact" | "sim";
   readonly basisLabel: string;
   readonly pctOnlyLabel?: string;
 }
@@ -396,6 +397,7 @@ function resolveEffectiveRowEconomics(
         afterRangeMicroUsd: [after, after],
         savingsRangeMicroUsd: [sav, sav],
         basis: "verified_calibrated",
+        verificationSource: bound.approved.length > 0 ? "dual_gate" : "replay",
         basisLabel: zh ? `多日回放 -${pct.toFixed(1)}%` : `Timeline -${pct.toFixed(1)}%`,
       };
     }
@@ -428,6 +430,7 @@ function resolveEffectiveRowEconomics(
         afterRangeMicroUsd: [afterLo, afterHi],
         savingsRangeMicroUsd: [savLo, savHi],
         basis: "verified_calibrated",
+        verificationSource: "bench",
         basisLabel: zh ? `实测校准 ${redTxt}` : `Verified ${redTxt}`,
       };
     }
@@ -450,6 +453,7 @@ function resolveEffectiveRowEconomics(
       afterRangeMicroUsd: after,
       savingsRangeMicroUsd: g.savingsRangeMicroUsd,
       basis: "exact_or_sim",
+      verificationSource: g.economicEvidence === "E" ? "exact" : "sim",
       basisLabel: evidenceBadgeText(g.economicEvidence, lang),
     };
   }
@@ -911,23 +915,51 @@ function renderImpactSvg(
     });
 
   // Only plot rows with provable / verified before-vs-after numbers; pending spend pools stay cleanly in the table below
-  const verified = allPriced
-    .filter(
-      ({ eff }) =>
-        (eff.basis === "exact_or_sim" || eff.basis === "verified_calibrated") &&
-        eff.afterRangeMicroUsd !== null &&
-        eff.savingsRangeMicroUsd !== null &&
-        eff.savingsRangeMicroUsd[1] > 0,
-    )
-    .slice(0, 6);
+  const allChartable = allPriced.filter(
+    ({ eff }) =>
+      (eff.basis === "exact_or_sim" || eff.basis === "verified_calibrated") &&
+      eff.afterRangeMicroUsd !== null &&
+      eff.savingsRangeMicroUsd !== null &&
+      eff.savingsRangeMicroUsd[1] > 0,
+  );
+  const verified = allChartable.slice(0, 6);
 
   if (verified.length === 0) return "";
 
-  const pendingCount = allPriced.length - verified.length;
+  const overflowCount = allChartable.length - verified.length;
+  const pendingPoolCount = allPriced.filter(
+    ({ eff }) => eff.basis === "pool_only" || eff.basis === "verified_sample",
+  ).length;
+  const blockedCount = allPriced.filter(({ eff }) => eff.basis === "verified_blocked").length;
+
+  const footnoteParts: string[] = [];
+  if (overflowCount > 0) {
+    footnoteParts.push(
+      zh
+        ? `另有 ${overflowCount} 项已实证/可证项见下表`
+        : `+ ${overflowCount} more provable/verified item${overflowCount === 1 ? "" : "s"} in table below`,
+    );
+  }
+  if (pendingPoolCount > 0) {
+    footnoteParts.push(
+      zh
+        ? `${pendingPoolCount} 项未实测支出池见下表（经 replay / bench 验真后计入）`
+        : `${pendingPoolCount} unverified spend pool${pendingPoolCount === 1 ? "" : "s"} in table below (excluded until replay/bench verified)`,
+    );
+  }
+  if (blockedCount > 0) {
+    footnoteParts.push(
+      zh
+        ? `${blockedCount} 项候选因验真未通过已拦截`
+        : `${blockedCount} candidate${blockedCount === 1 ? "" : "s"} blocked by verification`,
+    );
+  }
+
   const hasRange = verified.some(
     ({ eff }) =>
       eff.afterRangeMicroUsd !== null && eff.afterRangeMicroUsd[1] > eff.afterRangeMicroUsd[0],
   );
+  const allMeasuredVerified = verified.every(({ eff }) => eff.basis === "verified_calibrated");
 
   const maxSpendMicro = Math.max(...verified.map(({ g }) => g.totalSpendMicroUsd ?? 0), 1);
   const axisMaxUsd = niceAxisCeilingUsd(maxSpendMicro / 1e6);
@@ -940,7 +972,7 @@ function renderImpactSvg(
   const W = labelW + barW + numW + deltaW;
   const rowH = 44;
   const topPad = 32;
-  const footH = pendingCount > 0 ? 22 : 6;
+  const footH = footnoteParts.length > 0 ? 22 : 6;
   const H = topPad + verified.length * rowH + 16 + footH;
 
   const tierPalette: Record<GroupedRootCause["uxLevel"], { bg: string; fg: string; bd: string }> = {
@@ -982,14 +1014,21 @@ function renderImpactSvg(
       const pctLo = spend > 0 ? Math.round((savTuple[0] / spend) * 100) : 0;
       const pctHi = spend > 0 ? Math.round((savTuple[1] / spend) * 100) : 0;
       const pctStr = pctLo === pctHi ? `−${pctHi}%` : `−${pctLo}%–${pctHi}%`;
-      const basisTag =
-        eff.basis === "verified_calibrated"
-          ? zh
-            ? "实测校准"
-            : "Bench verified"
-          : zh
-            ? "时序模拟"
-            : "Timeline sim";
+      const basisTag = (() => {
+        switch (eff.verificationSource) {
+          case "dual_gate":
+            return zh ? "回放+质量实测" : "Replay + Bench";
+          case "replay":
+            return zh ? "多日回放验证" : "Replay verified";
+          case "bench":
+            return zh ? "质量实测校准" : "Bench verified";
+          case "exact":
+            return zh ? "算术可证" : "Exact math";
+          case "sim":
+          default:
+            return zh ? "时序模拟" : "Timeline sim";
+        }
+      })();
       const savePrefix = zh ? "省 " : "Save ";
       const afterText = fmtRangeTuple(afterTuple);
       const saveText = `${savePrefix}${fmtRangeTuple(savTuple)}`;
@@ -1027,17 +1066,23 @@ function renderImpactSvg(
     .join("");
 
   const footnote =
-    pendingCount > 0
-      ? `<text x="0" y="${H - 4}" font-size="9.5" fill="#64748b">${
-          zh
-            ? `另有 ${pendingCount} 项未实测支出池见下方汇总表（通过 replay / bench 验真后计入省钱对比图）。`
-            : `+ ${pendingCount} additional unverified spend pool${pendingCount === 1 ? "" : "s"} listed in the table below (excluded from chart until replay/bench verified).`
-        }</text>`
+    footnoteParts.length > 0
+      ? `<text x="0" y="${H - 4}" font-size="9.5" fill="#64748b">${escapeHtml(
+          footnoteParts.join(zh ? "；" : " · "),
+        )}</text>`
       : "";
+
+  const chartTitle = allMeasuredVerified
+    ? zh
+      ? `已实测优化项：${windowDays}天优化前 vs 优化后花费对比`
+      : `Verified Cost Reductions — Current ${windowDays}d Spend vs. After Fix`
+    : zh
+      ? `可证及实测优化项：${windowDays}天优化前 vs 优化后花费对比`
+      : `Provable & Verified Cost Reductions — Current ${windowDays}d Spend vs. After Fix`;
 
   return `
   <div class="chart-block">
-    <div class="chart-title">${zh ? `已实证优化项：${windowDays}天优化前 vs 优化后花费对比` : `Verified Cost Reductions — Current ${windowDays}d Spend vs. After Fix`}</div>
+    <div class="chart-title">${chartTitle}</div>
     <svg viewBox="0 0 ${W} ${H}" class="impact-svg" role="img" aria-label="Before and after spend comparison">
       <g transform="translate(${labelW}, 11)">
         <rect x="0" y="-7.5" width="9" height="9" rx="2" fill="#cbd5e1" />

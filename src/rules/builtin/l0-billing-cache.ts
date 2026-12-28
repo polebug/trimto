@@ -1,14 +1,20 @@
+import { estimateCatalogCostMicroUsd } from "../../core/pricing.js";
+import type { CostClaim } from "../../core/types.js";
 import { type TrimToRule, defineRule } from "../types.js";
 import {
   cacheHitRateOf,
   cacheWriteTokensOf,
   cashEventsOf,
   eventCashMicroUsd,
+  extractBalancedDelimited,
+  extractCallArgsSlice,
   featureKeyForCallsite,
   findMatchLine,
   getLineWindow,
   makePoolFinding,
+  parseDurationSeconds,
   readProjectSource,
+  resolveLocalInitializerInFunction,
   spendForFeature,
   stripCodeComments,
   sumMicroUsd,
@@ -63,13 +69,18 @@ export const l004TokenBucketDoubleCounting: TrimToRule = defineRule({
       const badEvents = g.pricedEvents.filter((pe) => {
         const ev = pe.event;
         const reasoningExceedsOut = ev.outputTokens > 0 && ev.reasoningTokens > ev.outputTokens * 1.05;
-        const computedMicro = eventCashMicroUsd(pe);
+        const catalogMicro =
+          ev.billingMode !== "subscription" && !pe.priced.pricingUnknown
+            ? estimateCatalogCostMicroUsd(ev, ctx.catalog)
+            : null;
+        const reportedMicro = ev.reportedCostUsd !== undefined ? ev.reportedCostUsd * 1e6 : null;
         const reportedMismatch =
-          ev.reportedCostUsd !== undefined &&
-          ev.reportedCostUsd > 0.001 &&
-          computedMicro > 0 &&
-          !pe.priced.pricingUnknown &&
-          Math.max((ev.reportedCostUsd * 1e6) / computedMicro, computedMicro / (ev.reportedCostUsd * 1e6)) > 2.5;
+          reportedMicro !== null &&
+          reportedMicro > 0 &&
+          catalogMicro !== null &&
+          catalogMicro > 0 &&
+          Math.max(reportedMicro, catalogMicro) > 1_000 &&
+          Math.max(reportedMicro / catalogMicro, catalogMicro / reportedMicro) > 2.5;
         return reasoningExceedsOut || reportedMismatch;
       });
       if (badEvents.length < 3) continue;
@@ -126,49 +137,103 @@ export const l006SingleflightMissing: TrimToRule = defineRule({
     },
   },
   falsePositiveGuards: [
-    "Requires identical (requestFingerprint, modelId) fired within <=5s overlap window (strictly concurrent in-flight)",
-    "Excludes requests lacking explicit requestFingerprint; preserves the first request cost",
+    "Requires identical (requestFingerprint, modelId) with overlapping execution intervals (`nextStart < leaderStart + leaderDurationMs`) for exact savings (E)",
+    "When `durationMs` is absent on the leader, downgrades bursts within <=5s to unverified spend pool (A) rather than claiming exact savings",
+    "Attaches event-level CostClaims so marginal dedup prevents double counting with L0-05",
   ],
   qualityRisks: [],
   evaluate(ctx) {
     const out = [];
     for (const g of ctx.groups) {
-      const cash = cashEventsOf(g)
-        .filter((e) => Boolean(e.event.requestFingerprint))
-        .sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+      const cash = cashEventsOf(g).filter((e) => Boolean(e.event.requestFingerprint));
       if (cash.length < 2) continue;
 
-      const lastByKey = new Map<string, number>();
-      const dupes = [];
+      const byKey = new Map<string, typeof cash>();
       for (const pe of cash) {
         const key = `${pe.event.modelId}::${pe.event.requestFingerprint}`;
-        const ts = pe.event.timestampMs;
-        const prevTs = lastByKey.get(key);
-        if (prevTs !== undefined && ts - prevTs >= 0 && ts - prevTs <= 5_000) {
-          dupes.push(pe);
-        } else {
-          lastByKey.set(key, ts);
+        const list = byKey.get(key);
+        if (list) list.push(pe);
+        else byKey.set(key, [pe]);
+      }
+
+      const confirmedDupes = [];
+      const unconfirmedBurst = [];
+
+      for (const list of byKey.values()) {
+        if (list.length < 2) continue;
+        list.sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+        let leader = list[0]!;
+        for (let i = 1; i < list.length; i++) {
+          const pe = list[i]!;
+          const leaderDur = leader.event.durationMs;
+          if (typeof leaderDur === "number" && Number.isFinite(leaderDur) && leaderDur > 0) {
+            const leaderEnd = leader.event.timestampMs + leaderDur;
+            if (pe.event.timestampMs < leaderEnd) {
+              confirmedDupes.push(pe);
+            } else {
+              leader = pe;
+            }
+          } else {
+            const gap = pe.event.timestampMs - leader.event.timestampMs;
+            if (gap >= 0 && gap <= 5_000) {
+              unconfirmedBurst.push(pe);
+            } else {
+              leader = pe;
+            }
+          }
         }
       }
-      if (dupes.length < 2) continue;
-      const waste = sumMicroUsd(dupes);
-      if (waste <= 0) continue;
 
-      out.push(
-        makePoolFinding({
-          rule: l006SingleflightMissing,
-          featureKey: g.featureKey,
-          title: `${dupes.length} concurrent identical LLM requests fired within 5s without coalescing`,
-          severity: waste >= 5_000_000 ? "high" : "medium",
-          spendMicroUsd: waste,
-          exactSavingsMicroUsd: [waste, waste],
-          evidenceOverride: "E",
-          codeRefs: g.callsite ? [{ file: g.callsite.file, line: g.callsite.line, symbol: g.callsite.enclosingFunction }] : [],
-          traceEvidenceRefs: dupes.slice(0, 3).map((d) => `${d.event.traceId ?? d.event.eventId} (fp=${d.event.requestFingerprint?.slice(0, 12)})`),
-          formula: "exact_counterfactual(sum(concurrent_in_flight_duplicates_within_5s))",
-          requiresBench: false,
-        }),
-      );
+      if (confirmedDupes.length >= 2) {
+        const waste = sumMicroUsd(confirmedDupes);
+        if (waste <= 0) continue;
+        const claims: CostClaim[] = confirmedDupes
+          .map((d) => ({
+            eventId: d.event.eventId,
+            bucket: "total" as const,
+            amountMicroUsd: eventCashMicroUsd(d),
+          }))
+          .filter((c) => c.amountMicroUsd > 0);
+
+        out.push(
+          makePoolFinding({
+            rule: l006SingleflightMissing,
+            featureKey: g.featureKey,
+            title: `${confirmedDupes.length} overlapping in-flight identical LLM requests fired without singleflight coalescing`,
+            severity: waste >= 5_000_000 ? "high" : "medium",
+            spendMicroUsd: waste,
+            exactSavingsMicroUsd: [waste, waste],
+            evidenceOverride: "E",
+            costClaims: claims,
+            codeRefs: g.callsite ? [{ file: g.callsite.file, line: g.callsite.line, symbol: g.callsite.enclosingFunction }] : [],
+            traceEvidenceRefs: confirmedDupes
+              .slice(0, 3)
+              .map((d) => `${d.event.traceId ?? d.event.eventId} (fp=${d.event.requestFingerprint?.slice(0, 12)})`),
+            formula: "exact_counterfactual(sum(overlapping_in_flight_duplicates))",
+            requiresBench: false,
+          }),
+        );
+      } else if (unconfirmedBurst.length >= 2) {
+        const poolSpend = sumMicroUsd(unconfirmedBurst);
+        if (poolSpend <= 0) continue;
+        out.push(
+          makePoolFinding({
+            rule: l006SingleflightMissing,
+            featureKey: g.featureKey,
+            title: `${unconfirmedBurst.length} identical LLM requests arrived within 5s (durationMs missing — verify in-flight overlap)`,
+            severity: poolSpend >= 5_000_000 ? "high" : "medium",
+            spendMicroUsd: poolSpend,
+            exactSavingsMicroUsd: null,
+            evidenceOverride: "A",
+            codeRefs: g.callsite ? [{ file: g.callsite.file, line: g.callsite.line, symbol: g.callsite.enclosingFunction }] : [],
+            traceEvidenceRefs: unconfirmedBurst
+              .slice(0, 3)
+              .map((d) => `${d.event.traceId ?? d.event.eventId} (fp=${d.event.requestFingerprint?.slice(0, 12)}, durationMs=missing)`),
+            formula: "addressable_burst_duplicate_pool(duration_ms_unavailable)",
+            requiresBench: false,
+          }),
+        );
+      }
     }
     return out;
   },
@@ -216,8 +281,8 @@ export const l009CacheBreakpointAfterVolatile: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 18, 30);
+      const src = stripCodeComments(raw, cs.language);
+      const win = extractCallArgsSlice(src, cs.line, cs.language, cs.operation) ?? getLineWindow(src, cs.line, 12, 24);
       const cacheIdx = win.search(/cacheControl|cache_control/);
       if (cacheIdx < 0) continue;
       const beforeCache = win.slice(0, cacheIdx);
@@ -227,7 +292,7 @@ export const l009CacheBreakpointAfterVolatile: TrimToRule = defineRule({
         );
       if (!hasVolatileBefore) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       const g = ctx.groups.find((x) => x.featureKey === fk);
       if (cacheHitRateOf(g) >= 0.65) continue;
 
@@ -291,24 +356,59 @@ export const l010CacheBreakpointLimitAndTtlOrder: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 10, 45);
-      const matches = [...win.matchAll(/(?:cacheControl|cache_control)\s*:\s*\{[^}]{0,120}\}/g)];
-      const tooMany = matches.length > 4;
+      const src = stripCodeComments(raw, cs.language);
+      // Scope strictly to this single LLM call's balanced argument list (plus any locally declared
+      // tools/system/messages/options variables referenced by this call within the same function)
+      const callArgs = extractCallArgsSlice(src, cs.line, cs.language, cs.operation);
+      if (!callArgs) continue;
+
+      // Expand referenced local variable initializers in-place while preserving exact request order
+      let effectiveArgs = callArgs;
+      const singleArgVar = /^\(\s*(?:\*\*)?([a-zA-Z_$][\w$]*)\s*\)$/.exec(callArgs);
+      if (singleArgVar) {
+        const resolved = resolveLocalInitializerInFunction(src, cs.line, singleArgVar[1]!, cs.language);
+        if (resolved) effectiveArgs = `(${resolved})`;
+      } else {
+        // Resolve `messages: myMsgs`, shorthand `{ model, messages }`, or Python `messages=my_msgs`
+        effectiveArgs = effectiveArgs.replace(
+          /\b(tools|system|messages)\s*([:=])\s*([a-zA-Z_$][\w$]*)(?=\s*[,}\)])/g,
+          (full, key, sep, varName: string) => {
+            const resolved = resolveLocalInitializerInFunction(src, cs.line, varName, cs.language);
+            return resolved ? `${key}${sep} ${resolved}` : full;
+          },
+        );
+        effectiveArgs = effectiveArgs.replace(
+          /([{,\n]\s*)(tools|system|messages)(?=\s*[,}\n])/g,
+          (full, prefix: string, varName: string) => {
+            const resolved = resolveLocalInitializerInFunction(src, cs.line, varName, cs.language);
+            return resolved ? `${prefix}${varName}: ${resolved}` : full;
+          },
+        );
+      }
+
+      const blocks: string[] = [];
+      const keyRe = /(?:['"]?)(?:cacheControl|cache_control)(?:['"]?)\s*[:=]\s*\{/g;
+      let m: RegExpExecArray | null;
+      while ((m = keyRe.exec(effectiveArgs)) !== null) {
+        const braceIdx = m.index + m[0].length - 1;
+        const obj = extractBalancedDelimited(effectiveArgs, braceIdx, "{", "}", cs.language);
+        if (obj) blocks.push(obj);
+      }
+
+      const tooMany = blocks.length > 4;
       let invertedTtl = false;
       let saw5m = false;
-      for (const m of matches) {
-        const body = m[0];
+      for (const body of blocks) {
         if (/['"]5m['"]/.test(body)) saw5m = true;
         if (/['"]1h['"]/.test(body) && saw5m) invertedTtl = true;
       }
       if (!tooMany && !invertedTtl) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       const reason = tooMany && invertedTtl
-        ? `${matches.length} cache breakpoints (>4 limit) and 5m placed before 1h`
+        ? `${blocks.length} cache breakpoints (>4 limit) and 5m placed before 1h`
         : tooMany
-          ? `${matches.length} cache breakpoints in one request (exceeds Anthropic max 4)`
+          ? `${blocks.length} cache breakpoints in one request (exceeds Anthropic max 4)`
           : `5m cache breakpoint placed before 1h TTL breakpoint`;
 
       out.push(
@@ -454,17 +554,17 @@ export const l012ToolDefinitionOrderDrift: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const win = getLineWindow(src, cs.line, 25, 18);
-      if (!/\btools\s*:/.test(win)) continue;
-      if (/\.sort\s*\(/.test(win)) continue;
+      if (!/\btools\s*[:=]/.test(win)) continue;
+      if (/\.sort\s*\(|sorted\s*\(/.test(win)) continue;
       const dynamicTools =
         /(?:listTools|getMcpTools|discoverTools|loadTools)\s*\(|tools\s*:\s*(?:Object\.values|Array\.from|\[\s*\.\.\.\s*await\s+Promise\.all)|for\s*\([^)]*\)\s*\{[^}]*tools\.push\s*\(\s*await/.test(
           win,
         );
       if (!dynamicTools) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l012ToolDefinitionOrderDrift,
@@ -528,12 +628,12 @@ export const l013SchemaSerializationDrift: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const pat = /\.describe\s*\(\s*`[^`]*\$\{[^}]*(?:Date|now|UUID|uuid|random|today)[^}]*\}/;
       const line = findMatchLine(src, pat);
       if (line < 0) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l013SchemaSerializationDrift,
@@ -591,30 +691,38 @@ export const l018ConcurrentColdStartStampede: TrimToRule = defineRule({
   evaluate(ctx) {
     const out = [];
     for (const g of ctx.groups) {
-      const writes = cashEventsOf(g)
-        .filter((e) => cacheWriteTokensOf(e) >= 10_000 && e.event.cacheReadTokens === 0)
-        .sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+      const writes = cashEventsOf(g).filter(
+        (e) => cacheWriteTokensOf(e) >= 10_000 && e.event.cacheReadTokens === 0,
+      );
       if (writes.length < 3) continue;
+
+      // Partition by (modelId, cacheScopeKey, prefixHash) so distinct cache scopes/prefixes never cluster together
+      const partitions = new Map<string, typeof writes>();
+      for (const pe of writes) {
+        const partKey = `${pe.event.modelId}::${pe.event.cacheScopeKey ?? ""}::${pe.event.prefixHash ?? ""}`;
+        const list = partitions.get(partKey);
+        if (list) list.push(pe);
+        else partitions.set(partKey, [pe]);
+      }
 
       const stampedeEvents = [];
       let clusters = 0;
-      let i = 0;
-      while (i < writes.length) {
-        const t0 = writes[i]!.event.timestampMs;
-        const model = writes[i]!.event.modelId;
-        let j = i + 1;
-        while (
-          j < writes.length &&
-          writes[j]!.event.modelId === model &&
-          writes[j]!.event.timestampMs - t0 <= 8_000
-        ) {
-          j += 1;
+      for (const bucket of partitions.values()) {
+        if (bucket.length < 3) continue;
+        bucket.sort((a, b) => a.event.timestampMs - b.event.timestampMs);
+        let i = 0;
+        while (i < bucket.length) {
+          const t0 = bucket[i]!.event.timestampMs;
+          let j = i + 1;
+          while (j < bucket.length && bucket[j]!.event.timestampMs - t0 <= 8_000) {
+            j += 1;
+          }
+          if (j - i >= 3) {
+            clusters += 1;
+            stampedeEvents.push(...bucket.slice(i + 1, j));
+          }
+          i = j;
         }
-        if (j - i >= 3) {
-          clusters += 1;
-          stampedeEvents.push(...writes.slice(i + 1, j));
-        }
-        i = j;
       }
       if (clusters === 0) continue;
 
@@ -678,12 +786,15 @@ export const l020OpenAiCacheRetentionMismatch: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      const win = getLineWindow(src, cs.line, 12, 24);
-      const hasExtended = /prompt_cache_retention\s*:\s*['"]24h['"]|prompt_cache_options[\s\S]{0,120}ttl\s*:\s*['"]12h['"]/.test(win);
+      const src = stripCodeComments(raw, cs.language);
+      const win = extractCallArgsSlice(src, cs.line, cs.language, cs.operation) ?? getLineWindow(src, cs.line, 12, 24);
+      const hasExtended =
+        /(?:['"]?)prompt_cache_retention(?:['"]?)\s*[:=]\s*['"]24h['"]|prompt_cache_options[\s\S]{0,120}(?:['"]?)ttl(?:['"]?)\s*[:=]\s*['"]12h['"]/.test(
+          win,
+        );
       if (!hasExtended) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       const g = ctx.groups.find((x) => x.featureKey === fk);
       if (cacheHitRateOf(g) >= 0.4) continue;
 
@@ -744,11 +855,11 @@ export const l021OpenAiResponsesInvalidExplicitCache: TrimToRule = defineRule({
     for (const cs of ctx.scan.callsites) {
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
-      if (!/prompt_cache_options[\s\S]{0,160}mode\s*:\s*['"]explicit['"]/.test(src)) continue;
+      const src = stripCodeComments(raw, cs.language);
+      if (!/prompt_cache_options[\s\S]{0,160}(?:['"]?)mode(?:['"]?)\s*[:=]\s*['"]explicit['"]/.test(src)) continue;
       if (/prompt_cache_breakpoint/.test(src)) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l021OpenAiResponsesInvalidExplicitCache,
@@ -875,14 +986,35 @@ export const l023GeminiExplicitCacheIdleStorage: TrimToRule = defineRule({
       seen.add(cs.file);
       const raw = readProjectSource(ctx, cs.file);
       if (!raw) continue;
-      const src = stripCodeComments(raw);
+      const src = stripCodeComments(raw, cs.language);
       const line = findMatchLine(src, /(?:cachedContents|caches)\.create\s*\(/);
       if (line < 0) continue;
       const hasDelete = /(?:cachedContents|caches)\.delete\s*\(/.test(src);
-      const longTtl = /ttl\s*:\s*['"](?:[2-9]\d*h|[1-9]\d{4,}s|\d+d)['"]/.test(src);
-      if (hasDelete || !longTtl) continue;
+      const createScope =
+        extractCallArgsSlice(src, line, cs.language, "create") ?? getLineWindow(src, line, 10, 18);
+      const ttlSearchWindow = `${getLineWindow(src, line, 10, 2)}\n${createScope}`;
+      let hasLongTtl = false;
+      for (const m of ttlSearchWindow.matchAll(/(?:['"]?)ttl(?:['"]?)\s*[:=]\s*['"]([^'"]+)['"]/g)) {
+        const secs = parseDurationSeconds(m[1]!);
+        if (secs !== null && secs >= 3_600) {
+          hasLongTtl = true;
+          break;
+        }
+      }
+      if (!hasLongTtl) {
+        for (const m of ttlSearchWindow.matchAll(
+          /(?:['"]?)(?:ttlSeconds|ttl_seconds)(?:['"]?)\s*[:=]\s*(\d[\d_]*)/g,
+        )) {
+          const secs = Number(m[1]!.replace(/_/g, ""));
+          if (Number.isFinite(secs) && secs >= 3_600) {
+            hasLongTtl = true;
+            break;
+          }
+        }
+      }
+      if (hasDelete || !hasLongTtl) continue;
 
-      const fk = featureKeyForCallsite(cs);
+      const fk = featureKeyForCallsite(ctx, cs);
       out.push(
         makePoolFinding({
           rule: l023GeminiExplicitCacheIdleStorage,

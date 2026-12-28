@@ -505,7 +505,7 @@ export function scanTsFile(
       const a = ancestors[i];
       if (ts.isForStatement(a) || ts.isForOfStatement(a) || ts.isForInStatement(a) || ts.isWhileStatement(a)) {
         const header = a.getText(sf).slice(0, 180);
-        if (/\b(?:attempt|retry|retries|tries)\b/i.test(header)) {
+        if (/\b(?:attempts?|retry|retries|tries)\b/i.test(header)) {
           return { insideLoop: true, loopKind: "retry_loop" };
         }
         if (/\b(?:batch|batches|chunk|chunks|splitByLength|page|pages)\b/i.test(header)) {
