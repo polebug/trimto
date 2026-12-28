@@ -9,7 +9,7 @@
 <h3 align="center">Trim the token waste. Keep the quality.</h3>
 
 <p align="center">
-  Audit LLM spend across your code and logs, verify every fix with replay, and ship only savings you can prove.
+  Audit LLM spend across code and logs, generate an actionable report, verify fixes with real-log replay, and ship only proven savings.
 </p>
 
 <p align="center">
