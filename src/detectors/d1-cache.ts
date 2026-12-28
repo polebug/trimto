@@ -755,8 +755,15 @@ export function detectCacheIssues(ctx: DetectorContext): Finding[] {
         const avgSteps = firstStepCount > 0 ? cashEvents.length / firstStepCount : 1;
         const totalCwTok = firstStepCwTok + intraRunCwTok;
         const firstStepPct = totalCwTok > 0 ? Math.round((firstStepCwTok / totalCwTok) * 100) : 0;
+        const totalCacheRead = cashEvents.reduce((s, e) => s + e.event.cacheReadTokens, 0);
+        const uniqueSessions = new Set(
+          cashEvents.map((e) => e.event.sessionId ?? e.event.traceId ?? e.event.eventId),
+        ).size;
+        const runsPerSession = firstStepCount / Math.max(1, uniqueSessions);
+        // L2-10 applies strictly to multi-step or multi-turn workflows (not one-shot 0%-read jobs already owned by L0-17)
+        const isMultiTurnOrMultiStep = avgSteps > 1.15 || runsPerSession > 1.15 || totalCacheRead > 0;
 
-        if (avgFirstCw >= 4_000 || cwShareOfSpend >= 0.45) {
+        if (isMultiTurnOrMultiStep && (avgFirstCw >= 4_000 || cwShareOfSpend >= 0.45)) {
           findings.push({
             id: `l2-10-cold-history-cache-write-${g.featureKey}`,
             ruleId: "L2-10",

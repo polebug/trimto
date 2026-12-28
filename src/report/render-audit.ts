@@ -430,28 +430,62 @@ function resolveEffectiveRowEconomics(
   }
 
   if (bound.status === "verified_ship" && bound.approved.length > 0) {
-    const best = bound.approved[0];
-    const vd = best.rc.verdict;
-    const cal = vd.calibratedMonthly;
-    if (spend !== null && spend > 0 && cal) {
-      const [redLo, redHi] = cal.effectiveReductionPctRange;
-      const savLo = Math.min(spend, Math.round(spend * (redLo / 100)));
-      const savHi = Math.min(spend, Math.round(spend * (redHi / 100)));
+    // Sum verified savings strictly across distinct benchmarked features — NEVER extrapolate
+    // one benchmarked feature's reduction % onto unbenchmarked sibling features in the same group!
+    const bestByFeature = new Map<string, (typeof bound.approved)[number]>();
+    for (const item of bound.approved) {
+      if (!bestByFeature.has(item.bench.feature)) {
+        bestByFeature.set(item.bench.feature, item);
+      }
+    }
+    const windowScale = Math.max(1, windowDays) / 30;
+    let totalSavLo = 0;
+    let totalSavHi = 0;
+    let totalBenchSliceWindow = 0;
+    let hasCalibrated = false;
+
+    for (const item of bestByFeature.values()) {
+      const cal = item.rc.verdict.calibratedMonthly;
+      if (!cal) continue;
+      hasCalibrated = true;
+      const sliceWin = Math.round(cal.affectedMonthlyBaselineMicroUsd * windowScale);
+      const fLo = Math.max(0, Math.min(sliceWin, Math.round(cal.savingsRangeMicroUsd[0] * windowScale)));
+      const fHi = Math.max(0, Math.min(sliceWin, Math.round(cal.savingsRangeMicroUsd[1] * windowScale)));
+      totalBenchSliceWindow += sliceWin;
+      totalSavLo += fLo;
+      totalSavHi += fHi;
+    }
+
+    if (spend !== null && spend > 0 && hasCalibrated) {
+      const savLo = Math.min(spend, totalSavLo);
+      const savHi = Math.min(spend, totalSavHi);
       const afterLo = Math.max(0, spend - savHi);
       const afterHi = Math.max(0, spend - savLo);
+      const isPartialGroup = bestByFeature.size < g.features.length && totalBenchSliceWindow < spend * 0.9;
+      const redLo = (savLo / spend) * 100;
+      const redHi = (savHi / spend) * 100;
       const redTxt =
         Math.abs(redHi - redLo) >= 1
           ? `-${redLo.toFixed(0)}%–${redHi.toFixed(0)}%`
           : `-${redHi.toFixed(0)}%`;
+      const basisLabel = isPartialGroup
+        ? zh
+          ? `实测 ${bestByFeature.size}/${g.features.length} 模块 (${redTxt})`
+          : `${bestByFeature.size}/${g.features.length} feat. verified (${redTxt})`
+        : zh
+          ? `实测校准 ${redTxt}`
+          : `Verified ${redTxt}`;
       return {
         spendMicroUsd: spend,
         afterRangeMicroUsd: [afterLo, afterHi],
         savingsRangeMicroUsd: [savLo, savHi],
         basis: "verified_calibrated",
         verificationSource: "bench",
-        basisLabel: zh ? `实测校准 ${redTxt}` : `Verified ${redTxt}`,
+        basisLabel,
       };
     }
+    const best = bound.approved[0];
+    const vd = best.rc.verdict;
     if (vd.costPerPassedDeltaPct !== null) {
       return {
         spendMicroUsd: spend,
@@ -1355,24 +1389,26 @@ function renderEmbeddedBenchBlockHtml(v: BenchResult, lang: ReportLang): string 
       : "";
   return `
   <div class="bench-subblock">
-    <div class="bench-subhead">
-      <strong>${escapeHtml(heading)}</strong>
-      <span class="muted-xs">
-        <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${escapeHtml(calMeta)}
-      </span>
+    <div class="bench-keep-together">
+      <div class="bench-subhead">
+        <strong>${escapeHtml(heading)}</strong>
+        <span class="muted-xs">
+          <code>${escapeHtml(v.feature)}</code> · ${v.baseline.total} ${zh ? "条用例" : "cases"} (${v.baseline.criticalTotal} ${zh ? "核心" : "crit"}) · ${zh ? "本次实测开销" : "Bench spend"} ${escapeHtml(formatUsd(v.totalSpendMicroUsd))}${escapeHtml(calMeta)}
+        </span>
+      </div>
+      <table class="ev-table">
+        <thead>
+          <tr>
+            <th>${zh ? "判定" : "Decision"}</th><th>${zh ? "方案说明" : "Variant"}</th>
+            <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
+            <th class="num">${zh ? "样本单次成本" : "Sample / Pass"}</th><th class="num">p50</th>
+            <th class="num">${v.calibration ? (zh ? "生产月费校准" : "Calibrated / Mo") : zh ? "月费折算" : "Est. Monthly"}</th>
+          </tr>
+        </thead>
+        <tbody>${compareRowsHtml}</tbody>
+      </table>
+      ${calNoteHtml}
     </div>
-    <table class="ev-table">
-      <thead>
-        <tr>
-          <th>${zh ? "判定" : "Decision"}</th><th>${zh ? "方案说明" : "Variant"}</th>
-          <th class="num">${zh ? "通过 / 核心" : "Pass / Crit"}</th>
-          <th class="num">${zh ? "样本单次成本" : "Sample / Pass"}</th><th class="num">p50</th>
-          <th class="num">${v.calibration ? (zh ? "生产月费校准" : "Calibrated / Mo") : zh ? "月费折算" : "Est. Monthly"}</th>
-        </tr>
-      </thead>
-      <tbody>${compareRowsHtml}</tbody>
-    </table>
-    ${calNoteHtml}
     ${
       matrixRowsHtml
         ? `<table class="ev-table case-matrix-table">
@@ -2122,7 +2158,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   .bench-dossier-aligned > .sub-part-lbl { padding-top: 10px; border-top: 1px dashed var(--border-strong); }
   .bench-subblock { margin-top: 6px; }
   .bench-subblock + .bench-subblock { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
-  .bench-subhead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; font-size: 10.6px; break-after: avoid; page-break-after: avoid; }
+  .bench-subhead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; font-size: 10.6px; break-inside: avoid; page-break-inside: avoid; break-after: avoid; page-break-after: avoid; }
+  .bench-keep-together { break-inside: avoid; page-break-inside: avoid; }
   .scope-col { overflow-wrap: break-word; line-height: 1.42; }
   .scope-item { line-height: 1.44; }
   .scope-item + .scope-item { margin-top: 2px; }
@@ -2244,12 +2281,29 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   ${
     (report.ledgerHealth?.issues.length ?? 0) > 0
       ? `<div class="static-note" style="border-left-color:#2563eb;">
-    <strong>${zh ? "账本健康与数据完整度（独立于省钱额）：" : "Ledger Health & Attribution Integrity (Excluded From Savings):"}</strong>
+    <strong>${zh ? "埋点与账单数据提醒（不计入省钱额）：" : "Telemetry & Billing Data Notes (Excluded From Savings):"}</strong>
     ${report.ledgerHealth!.issues
-      .map(
-        (iss) =>
-          `<div style="margin-top:3px;"><code>${escapeHtml(iss.ruleId ?? "LEDGER")}</code> ${renderInlineHtml(localizeFindingTitle(iss, lang))}</div>`,
-      )
+      .map((iss) => {
+        const tag = (() => {
+          switch (iss.ruleId) {
+            case "D7.1":
+              return zh ? "埋点缺失" : "Telemetry";
+            case "D7.2":
+              return zh ? "未知单价" : "Pricing";
+            case "L0-01":
+              return zh ? "日志去重" : "Dedup";
+            case "L0-02":
+              return zh ? "订阅剔除" : "Subscription";
+            case "L0-03":
+              return zh ? "用量缺失" : "Usage";
+            case "L0-04":
+              return zh ? "分桶校验" : "Buckets";
+            default:
+              return zh ? "数据提示" : "Data";
+          }
+        })();
+        return `<div style="margin-top:3px;"><code>${escapeHtml(tag)}</code> ${renderInlineHtml(localizeFindingTitle(iss, lang))}</div>`;
+      })
       .join("")}
   </div>`
       : ""

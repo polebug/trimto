@@ -300,5 +300,10 @@ describe("Bench Verdict, Assertions, MCP Server, Host Setup & Demo", () => {
     const weakVerdict = bench.verdicts.find((v) => v.variantName === "nano-too-weak");
     assert.equal(midVerdict?.verdict, "IMPROVED");
     assert.equal(weakVerdict?.verdict, "REGRESSED");
+
+    // Verify L0-32 terminal retries keep 100% exact counterfactual savings without L0-38 shaving them in half
+    const l032 = audit.findings.find((f) => f.ruleId === "L0-32");
+    assert.ok(l032 && l032.currentSpendMicroUsd.kind === "known" && l032.estimatedSavings.microUsdRange.kind === "known");
+    assert.equal(l032.estimatedSavings.microUsdRange.value[0], l032.currentSpendMicroUsd.value);
   });
 });

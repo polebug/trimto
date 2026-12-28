@@ -1044,10 +1044,10 @@ export function localizeFindingTitle(f: Finding, lang: ReportLang): string {
     return `已从现金省钱池剔除 ${m[1]} 次固定订阅额度调用（边际现金节省为 $0）`;
   }
   if ((m = /^(\d+)\/(\d+) LLM callsite\(s\) omit telemetry \/ `functionId` attribution \(dark spend\)$/.exec(t))) {
-    return `${m[1]}/${m[2]} 个 LLM 调用点未接入遥测或 \`functionId\` 归因`;
+    return `${m[1]}/${m[2]} 个模型调用点未给日志打上模块名（\`functionId\`），线上花费无法自动对应到具体代码位置`;
   }
   if ((m = /^None of the (\d+) discovered LLM callsite\(s\) wire structured telemetry/.exec(t))) {
-    return `已扫描到的 ${m[1]} 个 LLM 调用点均未接入结构化遥测`;
+    return `已扫描到的 ${m[1]} 个模型调用点均未给日志打上模块名（\`functionId\`）`;
   }
   return t;
 }
