@@ -47,15 +47,14 @@
 
 ## Why TrimTo?
 
-As AI agents add more tools, MCP servers, and multi-step loops, context grows fast and LLM bills follow.
+As AI agents grow more complex, tools pile up, contexts get longer, and LLM costs rise quickly. Cutting spend safely requires more than guesswork or ad-hoc prompt edits.
 
-Cutting that bill in production usually fails in three ways:
+TrimTo brings four engineering safeguards into one local workflow:
 
-1. **You cannot see the full picture from code or billing alone.** Mid-run cache drops, wrong cache TTLs, oversized tool outputs, and stacked retries only show up when you match your codebase against real usage logs.
-2. **Rough estimates rarely match production bills.** Prompt caching, write surcharges, and multi-step context growth make guessed percentages unreliable.
-3. **Blind cuts break product quality.** Dropping history or switching to a cheaper model lowers per-call cost, but often breaks critical user flows and leads to rollbacks.
-
-TrimTo connects code analysis, historical log replay, and quality tests in one local workflow. You see what actually costs money, test each fix before merging, and verify the bill after deploy.
+1. **Battle-tested audit rules.** 36 built-in rules target real LLM cost leaks: prompt-cache drops, wrong cache TTLs, oversized tool outputs, MCP double payloads, retry storms, and model overprovisioning. Findings are ranked `L0 → L1 → L2` so you fix zero-risk waste first.
+2. **Clear, actionable audit reports.** TrimTo maps production spend directly to modules and code callsites, showing before-and-after spend ranges, exact accounting basis, and concrete fixes in a shareable PDF report.
+3. **Real-log replay verification.** Instead of guessing savings percentages, TrimTo replays your multi-day historical logs locally (`$0`) to measure how cache hit rates and TTLs actually behave before you change production.
+4. **Conversation quality control.** Any change that touches prompts, history, or models is benchmarked against real business cases, ensuring response accuracy and conversation quality do not drop before a PR merges.
 
 ---
 
