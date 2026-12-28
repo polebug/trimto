@@ -49,6 +49,11 @@ import { loadTraces } from "../traces/index.js";
 import { type HostClient, setupHostIntegrations } from "./setup-host.js";
 
 const REPEATABLE_FLAGS = new Set(["bench", "replay"]);
+
+process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EPIPE") process.exit(0);
+  throw err;
+});
 const BOOLEAN_FLAGS = new Set([
   "no-pdf",
   "share",
