@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="312" viewBox="0 0 1040 312" fill="none">
+  <rect width="1040" height="312" rx="14" fill="#0D1117" stroke="#30363D" stroke-width="1"/>
+
+  <!-- Top Lane: Player (Local Coding Agent) -->
+  <rect x="24" y="20" width="992" height="52" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <text x="42" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#E2E8F0">PLAYER · YOUR LOCAL CODING AGENT (CLAUDE CODE / CODEX CLI / AGY)</text>
+  <text x="42" y="60" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="12" fill="#9CA3AF">Reads arbitrary log schemas · Exports numeric-only traces after 1-time auth · Writes minimal patches &amp; business test cases · Opens PRs</text>
+
+  <!-- Stage 01 -->
+  <rect x="24" y="96" width="226" height="116" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <rect x="38" y="110" width="26" height="20" rx="5" fill="#2A150D" stroke="#7C2D12"/>
+  <text x="51" y="124" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#FF713B">01</text>
+  <text x="72" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="13.5" font-weight="700" fill="#FFFCF6">Diagnose</text>
+  <text x="38" y="147" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#FF713B">trimto</text>
+  <text x="38" y="167" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">TS/JS &amp; Python AST × Logs</text>
+  <text x="38" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">36 rules · Ledger Health first</text>
+  <text x="38" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#6E7681">Ranked L0 → L1 → L2</text>
+
+  <!-- Arrow 1->2 -->
+  <path d="M254 154 L274 154" stroke="#484F58" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M269 149 L275 154 L269 159" stroke="#484F58" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Stage 02 -->
+  <rect x="279" y="96" width="226" height="116" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <rect x="293" y="110" width="26" height="20" rx="5" fill="#2A150D" stroke="#7C2D12"/>
+  <text x="306" y="124" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#FF713B">02</text>
+  <text x="327" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="13.5" font-weight="700" fill="#FFFCF6">Dual-Gate Verify</text>
+  <text x="293" y="147" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#FF713B">replay ($0) + bench</text>
+  <text x="293" y="167" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">Multi-day cache &amp; TTL replay</text>
+  <text x="293" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">Critical-case quality hard-veto</text>
+  <text x="293" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#6E7681">1 unified Vector A4 PDF</text>
+
+  <!-- Arrow 2->3 -->
+  <path d="M509 154 L529 154" stroke="#484F58" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M524 149 L530 154 L524 159" stroke="#484F58" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Stage 03 -->
+  <rect x="534" y="96" width="226" height="116" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <rect x="548" y="110" width="26" height="20" rx="5" fill="#2A150D" stroke="#7C2D12"/>
+  <text x="561" y="124" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#FF713B">03</text>
+  <text x="582" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="13.5" font-weight="700" fill="#FFFCF6">Ship PR-by-PR</text>
+  <text x="548" y="147" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#FF713B">trimto fix · check</text>
+  <text x="548" y="167" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">1 verified fix = 1 branch &amp; PR</text>
+  <text x="548" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">Real-code prefixHash replay</text>
+  <text x="548" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#6E7681">~2s CI git-diff guard</text>
+
+  <!-- Arrow 3->4 -->
+  <path d="M764 154 L784 154" stroke="#484F58" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M779 149 L785 154 L779 159" stroke="#484F58" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Stage 04 -->
+  <rect x="789" y="96" width="227" height="116" rx="10" fill="#161B22" stroke="#30363D" stroke-width="1"/>
+  <rect x="803" y="110" width="26" height="20" rx="5" fill="#2A150D" stroke="#7C2D12"/>
+  <text x="816" y="124" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#FF713B">04</text>
+  <text x="837" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="13.5" font-weight="700" fill="#FFFCF6">Prove in Prod</text>
+  <text x="803" y="147" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#FF713B">trimto compare</text>
+  <text x="803" y="167" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">24h–7d before vs after traces</text>
+  <text x="803" y="184" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#9CA3AF">Laspeyres mix-adjusted $/1k</text>
+  <text x="803" y="201" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11.5" fill="#6E7681">SAVINGS_REALIZED vs ROLLBACK</text>
+
+  <!-- Bottom Lane: Read-Only Referee -->
+  <rect x="24" y="236" width="992" height="54" rx="10" fill="#0B221B" stroke="#166534" stroke-width="1"/>
+  <text x="42" y="258" font-family="-apple-system, BlinkMacSystemFont, 'Inter', sans-serif" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#34D399">READ-ONLY REFEREE · TRIMTO DETERMINISTIC ENGINE (8 MCP TOOLS · 100% LOCAL · ZERO TELEMETRY)</text>
+  <text x="42" y="276" font-family="ui-monospace, Menlo, monospace" font-size="11" fill="#9CA3AF">scan_repo · discover_log_sources · inspect_callsite · audit_with_traces · check_code_diff · run_replay · run_bench · compare_traces</text>
+</svg>
