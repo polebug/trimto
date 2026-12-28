@@ -24,13 +24,15 @@ Use this workflow whenever TrimTo launches an interactive session (`trimto`, `tr
 
 ## Workflow A: Full Autonomous Audit & Dual-Gate Verification (`trimto` / `trimto audit`)
 
-### Step 1: Pre-Scan & Log-Access Authorization Gate (Only Required Pause)
+### Step 1: Pre-Scan & Smart First Turn
 1. Call MCP `scan_repo` (if not already summarized in kickoff context) to inspect LLM callsites, `logSources`, and `queryEntrypoints`.
-2. Present a concise summary of discovered callsites + log source(s) + query entrypoint(s) and the exact **read-only, numeric-only export scope** (timestamps, conversation/user-level `session_id`, `run_id`, `function_id`, `model_id`, token buckets, `cost_usd` — zero prompt text or PII).
-3. STOP and ask the user to choose:
+2. **If concrete `logSources` were discovered**: present a concise summary of callsites + log source(s) + query entrypoint(s) and the exact **read-only, numeric-only export scope** (timestamps, conversation/user-level `session_id`, `run_id`, `function_id`, `model_id`, token buckets, `cost_usd` — zero prompt text or PII), then STOP once and ask:
    - `[1]` **Approve read-only log export** → proceed autonomously through Steps 2–5.
    - `[2]` **Supply a local trace file or paste raw log text** → proceed autonomously through Steps 2–5.
    - `[3]` **Code-only static audit** → call `audit_with_traces` without traces (auto-writes static PDF) and present findings.
+3. **If `0` built-in `logSources` were discovered**: **DO NOT stop on Turn 1 to ask permission to export non-existent logs.** First do a fast read-only code review (zero `.env` reads, zero paid calls) for indirect LLM calls (CLI subprocesses like `claude`/`codex`, custom HTTP/SDK wrappers, eval/judge runners) and any hidden local/DB telemetry sinks:
+   - If you find a real runtime log source → pause once with the 3-option authorization gate above.
+   - If no runtime logs exist → immediately complete the Code-Level Audit (`audit_with_traces` without traces + every confirmed code-level finding with `file:line`), NEVER loop unprompted on offline instrumentation prep, and end with 3 actionable choices: `[1]` Supply external CSV/JSONL or pasted logs, `[2]` Fix the code-level findings directly on an isolated PR branch, `[3]` Add lightweight numeric token/cost logging.
 
 ### Step 2: Authorized Export & Schema Normalization (Automatic)
 - Read the repo's schema/ORM/SDK code, execute the authorized read-only query, and normalize any proprietary column names into TrimTo's standard CSV/JSONL columns inside `.trimto/traces/` (always use conversation/user-level `session_id`, never prompt text).

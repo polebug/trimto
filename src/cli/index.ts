@@ -183,7 +183,7 @@ function resolveTargetAndGoal(positionals: string[]): { targetPath: string; goal
 }
 
 function printHelp(): void {
-  process.stdout.write(`TrimTo v0.1.0 — Agent-First LLM Cost Diagnosis, Verification & Post-Deploy Proof
+  process.stdout.write(`TrimTo v0.1.2 — Agent-First LLM Cost Diagnosis, Verification & Post-Deploy Proof
 
 Interactive Agent Commands (auto-connects your local claude / codex / agy CLI):
   trimto [path]                          Start autonomous end-to-end LLM cost audit & Dual-Gate verification

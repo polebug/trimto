@@ -415,9 +415,9 @@ export function scanTsFile(
     return { callsites: [], unboundedToolHandlers: [] };
   }
 
-  // Fast lexical skip: includes standalone embed(...) and .parse(...)
+  // Fast lexical skip: includes standalone embed(...), .parse(...), direct HTTP LLM endpoints, and CLI agent spawns
   if (
-    !/generateText|streamText|generateObject|streamObject|ToolLoopAgent|Experimental_Agent|completions\.create|completions\.parse|responses\.create|responses\.parse|messages\.create|messages\.stream|generateContent|\bembed(?:Many)?\s*\(|\btool\s*\(/.test(
+    !/generateText|streamText|generateObject|streamObject|ToolLoopAgent|Experimental_Agent|completions\.create|completions\.parse|responses\.create|responses\.parse|messages\.create|messages\.stream|generateContent|\bembed(?:Many)?\s*\(|\btool\s*\(|api\.anthropic\.com\/v1\/messages|api\.openai\.com\/v1\/(?:chat\/completions|responses)|generativelanguage\.googleapis\.com|openrouter\.ai\/api\/v1|\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"](?:claude|codex)['"]/.test(
       sourceText,
     )
   ) {
@@ -698,6 +698,18 @@ export function scanTsFile(
       return null;
     }
 
+    const DIRECT_LLM_HTTP_RE =
+      /https?:\/\/(?:api\.anthropic\.com\/v1\/messages|api\.openai\.com\/v1\/(?:chat\/completions|responses)|generativelanguage\.googleapis\.com\/v1(?:beta)?\/models\/|openrouter\.ai\/api\/v1\/(?:chat\/completions|responses))/i;
+    const CLI_SUBPROCESS_FUNCS = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
+    const isCliMetaArg = (argExpr: ts.Expression | undefined): boolean => {
+      const resolved = resolveExpr(argExpr);
+      if (!resolved || !ts.isArrayLiteralExpression(resolved) || resolved.elements.length === 0) {
+        return false;
+      }
+      const first = literalString(resolveExpr(resolved.elements[0] as ts.Expression));
+      return Boolean(first && /^(?:mcp|--version|-v|--help|-h|login|logout|doctor)$/i.test(first));
+    };
+
     if (ts.isIdentifier(node.expression)) {
       const name = node.expression.text;
       if (VERCEL_AI_FUNCS.has(name) && hasVercelAiImport) {
@@ -707,11 +719,31 @@ export function scanTsFile(
           optionsObj: resolveOpts(node.arguments[0]),
         };
       }
+      if (name === "fetch") {
+        const url = resolveString(node.arguments[0]);
+        if (url && DIRECT_LLM_HTTP_RE.test(url)) {
+          return {
+            sdk: "direct-http",
+            operation: "fetch",
+            optionsObj: resolveOpts(node.arguments[1]),
+          };
+        }
+      }
+      if (CLI_SUBPROCESS_FUNCS.has(name)) {
+        const cmd = resolveString(node.arguments[0]);
+        if ((cmd === "claude" || cmd === "codex") && !isCliMetaArg(node.arguments[1])) {
+          return {
+            sdk: "cli-agent",
+            operation: `${cmd}-cli`,
+          };
+        }
+      }
       return null;
     }
 
     if (ts.isPropertyAccessExpression(node.expression)) {
       const full = node.expression.getText(sf);
+      const methodName = node.expression.name.text;
       const optionsObj = resolveOpts(node.arguments[0]);
 
       if (/\.chat\.completions\.(?:create|parse)$|\.beta\.chat\.completions\.parse$|\.responses\.(?:create|parse)$/.test(full)) {
@@ -733,8 +765,27 @@ export function scanTsFile(
         ) {
           return {
             sdk: "google-genai",
-            operation: node.expression.name.text,
+            operation: methodName,
             optionsObj,
+          };
+        }
+      }
+      if (methodName === "post") {
+        const url = resolveString(node.arguments[0]);
+        if (url && DIRECT_LLM_HTTP_RE.test(url)) {
+          return {
+            sdk: "direct-http",
+            operation: "http.post",
+            optionsObj: resolveOpts(node.arguments[1]),
+          };
+        }
+      }
+      if (CLI_SUBPROCESS_FUNCS.has(methodName)) {
+        const cmd = resolveString(node.arguments[0]);
+        if ((cmd === "claude" || cmd === "codex") && !isCliMetaArg(node.arguments[1])) {
+          return {
+            sdk: "cli-agent",
+            operation: `${cmd}-cli`,
           };
         }
       }

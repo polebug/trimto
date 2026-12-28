@@ -189,4 +189,53 @@ def label_items(items):
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("detects direct HTTP LLM calls and CLI agent subprocesses while ignoring CLI metadata commands", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trimto-scan-cli-http-"));
+    try {
+      writeFileSync(
+        join(dir, "runner.js"),
+        `const { spawn, execFileSync } = require("child_process");
+export function runAgent(args) {
+  return spawn("claude", args, { stdio: "pipe" });
+}
+export function checkVersion() {
+  return execFileSync("codex", ["mcp", "list"]);
+}
+export async function callRaw(body) {
+  return fetch("https://api.anthropic.com/v1/messages", { method: "POST", body: JSON.stringify(body) });
+}
+`,
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "eval.py"),
+        `import subprocess
+import requests
+
+def run_cli(prompt):
+    return subprocess.run(["claude", "-p", prompt])
+
+def check_cli():
+    return subprocess.run(["codex", "--version"])
+
+def raw_api(payload):
+    return requests.post("https://api.openai.com/v1/responses", json=payload)
+`,
+        "utf8",
+      );
+      const res = scanRepository(dir);
+      const jsCli = res.callsites.find((c) => c.file === "runner.js" && c.sdk === "cli-agent");
+      const jsHttp = res.callsites.find((c) => c.file === "runner.js" && c.sdk === "direct-http");
+      const pyCli = res.callsites.find((c) => c.file === "eval.py" && c.sdk === "cli-agent");
+      const pyHttp = res.callsites.find((c) => c.file === "eval.py" && c.sdk === "direct-http");
+      assert.ok(jsCli && jsCli.operation === "claude-cli");
+      assert.ok(jsHttp && jsHttp.operation === "fetch");
+      assert.ok(pyCli && pyCli.operation === "claude-cli");
+      assert.ok(pyHttp && pyHttp.operation === "http.post");
+      assert.equal(res.callsites.length, 4, "Must ignore codex mcp list and codex --version metadata calls");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
