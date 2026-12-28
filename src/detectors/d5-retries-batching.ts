@@ -144,6 +144,9 @@ export function detectRetryAndBatchingWaste(ctx: DetectorContext): Finding[] {
     let repeatedTerminalCount = 0;
     let repeatedTerminalTokens = 0;
     const terminalClaims: CostClaim[] = [];
+    const repeatedTerminalEventIds = new Set<string>();
+    const repeatedTerminalEvidence: string[] = [];
+    const seenEvidenceTraces = new Set<string>();
     const seenTraceErr = new Map<string, number>();
 
     for (const pe of [...errEvents].sort((a, b) => a.event.timestampMs - b.event.timestampMs)) {
@@ -159,8 +162,15 @@ export function detectRetryAndBatchingWaste(ctx: DetectorContext): Finding[] {
         repeatedTerminalCount += 1;
         repeatedTerminalSpendMicro += cost;
         repeatedTerminalTokens += pe.event.totalInputTokens + pe.event.outputTokens;
+        repeatedTerminalEventIds.add(pe.event.eventId);
         if (cost > 0) {
           terminalClaims.push({ eventId: pe.event.eventId, bucket: "total", amountMicroUsd: cost });
+        }
+        if (repeatedTerminalEvidence.length < 3 && !seenEvidenceTraces.has(pe.event.traceId)) {
+          seenEvidenceTraces.add(pe.event.traceId);
+          repeatedTerminalEvidence.push(
+            `${pe.event.traceId} (status=${pe.event.status}${pe.event.errorCode ? `, ${pe.event.errorCode}` : ""})`,
+          );
         }
       }
     }
@@ -188,9 +198,7 @@ export function detectRetryAndBatchingWaste(ctx: DetectorContext): Finding[] {
           formula: "exact_counterfactual: sum(attempts 2..N of identical terminal error within same trace)",
         },
         codeRefs: cs ? [{ file: cs.file, line: cs.line, symbol: cs.enclosingFunction }] : [],
-        traceEvidenceRefs: errEvents
-          .slice(0, 3)
-          .map((e) => `${e.event.traceId ?? e.event.eventId} (status=${e.event.status}${e.event.errorCode ? `, ${e.event.errorCode}` : ""})`),
+        traceEvidenceRefs: repeatedTerminalEvidence,
         totalMatches: repeatedTerminalCount,
         costClaims: terminalClaims,
         falsePositiveGuards: [
@@ -253,6 +261,7 @@ export function detectRetryAndBatchingWaste(ctx: DetectorContext): Finding[] {
     // ── L0-38: Provider Batch API (50% Off) for Offline / Cron / Backfill Workers ──
     if (cs?.isOfflineWorker && hasTraces) {
       const syncEligible = cashEvents.filter((pe) => {
+        if (repeatedTerminalEventIds.has(pe.event.eventId)) return false;
         const prov = (pe.event.provider ?? pe.priced.rule?.provider ?? "").toLowerCase();
         return (
           BATCH_CAPABLE_PROVIDERS.has(prov) &&
@@ -311,6 +320,7 @@ export function detectRetryAndBatchingWaste(ctx: DetectorContext): Finding[] {
             costClaims: claims,
             falsePositiveGuards: [
               "Applies 50% discount strictly to eligible token buckets (excludes server tool fees)",
+              "Excludes repeated terminal error retries already eliminated 100% by L0-32",
               "Only triggers on offline/cron/worker/backfill paths with no interactive user latency dependency",
             ],
             remediation: {

@@ -36,7 +36,7 @@ export async function runBuiltInDemo(opts: DemoRunOptions = {}): Promise<DemoRun
   return \`Current time: \${new Date().toISOString()}
 Workspace ID: \${workspaceId}
 
-# Customer Support Copilot Playbook
+# Customer Support Agent Playbook
 ${"Always follow refund, billing, SLA, and escalation policy rules strictly.\n".repeat(80)}
 \`;
 }
@@ -44,7 +44,8 @@ ${"Always follow refund, billing, SLA, and escalation policy rules strictly.\n".
       "utf8",
     );
 
-    // 2. TypeScript AI SDK agent (support.copilot): Anthropic Sonnet with volatile prefix
+    // 2. module-1 (TS multi-turn agent on Claude Sonnet): mid-run cache zeroing (L0-14),
+    //    oversized raw tool outputs (L0-29), volatile system prefix (L1-01), cold history cache writes (L2-10)
     writeFileSync(
       join(workDir, "src/agents/support-copilot.ts"),
       `import { streamText, isStepCount } from 'ai';
@@ -52,40 +53,41 @@ import { getSupportSystemPrompt } from '../prompts/support-prompt';
 
 const SUPPORT_MODEL = 'anthropic/claude-sonnet-4-6';
 
-export async function runSupportCopilot(workspaceId: string, messages: unknown[], tools: Record<string, unknown>) {
+export async function runSupportAgent(workspaceId: string, messages: unknown[], tools: Record<string, unknown>) {
   return streamText({
     model: SUPPORT_MODEL,
     instructions: getSupportSystemPrompt(workspaceId),
     messages: messages as never,
     stopWhen: isStepCount(12),
     tools: {
+      searchRecords: tools.searchRecords,
       lookupOrder: tools.lookupOrder,
       refundOrder: tools.refundOrder,
-      searchDocs: tools.searchDocs,
       escalateTicket: tools.escalateTicket,
     },
-    telemetry: { functionId: 'support.copilot' },
+    telemetry: { functionId: 'module-1' },
   });
 }
 `,
       "utf8",
     );
 
-    // 3. Uninstrumented stacked-retry Anthropic Opus job with 1h cache writes never reused
+    // 3. module-2 (TS background worker on Claude Sonnet): manual retry loop stacked on SDK maxRetries
+    //    + repeated terminal 400 error retries (L0-32)
     writeFileSync(
-      join(workDir, "src/agents/insight-report.ts"),
+      join(workDir, "src/agents/batch-worker.ts"),
       `import { generateText } from 'ai';
 
-const REPORT_MODEL = 'anthropic/claude-opus-4-6';
+const WORKER_MODEL = 'anthropic/claude-sonnet-4-6';
 
-export async function generateInsightReport(snapshot: unknown) {
+export async function runBatchWorker(payload: unknown) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const res = await generateText({
-      model: REPORT_MODEL,
-      system: \`${"Analyze revenue cohorts, retention curves, and conversion drivers.\n".repeat(120)}\`,
-      prompt: JSON.stringify(snapshot),
+      model: WORKER_MODEL,
+      system: "Extract normalized account metrics and anomaly flags in JSON.",
+      prompt: JSON.stringify(payload),
       maxRetries: 3,
-      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral', ttl: '1h' } } },
+      telemetry: { functionId: 'module-2' },
     });
     if (res.text) return res.text;
   }
@@ -95,7 +97,7 @@ export async function generateInsightReport(snapshot: unknown) {
       "utf8",
     );
 
-    // 4. Python ticket classifier hardcoded on flagship GPT-5.4
+    // 4. module-3 (Python ticket classifier hardcoded on flagship GPT-5.4 -> L2-01 bench verified + hard veto)
     writeFileSync(
       join(workDir, "services/ticket_classifier.py"),
       `from openai import OpenAI
@@ -136,86 +138,139 @@ def classify_tickets(ticket_payload: str):
       "utf8",
     );
 
-    // 6. Production-scale 14-day synthetic runtime traces (~$9.5k / 14d ≈ $20.5k/mo, 36,600 calls)
+    // 6. Realistic 14-day synthetic runtime traces (~$9.5k / 14d ≈ $20k/mo) with strictly monotonic timestamps
+    //    covering the 5 most universal AI agent waste patterns (zero niche filler, zero timestamp collisions).
     const now = Date.now();
+    const start14d = now - 14 * 86_400_000;
     const traceLines: string[] = [];
 
-    // A) support.copilot (Anthropic claude-sonnet-4-6):
-    //    2,400 multi-step sessions × 6 steps = 14,400 calls; steps 3..5 drop warm cache mid-run (<5m) -> L0-14
-    for (let r = 0; r < 2400; r++) {
-      const runId = `run-sup-${String(r + 1).padStart(4, "0")}`;
-      const scopeId = `session-${String((r % 300) + 1).padStart(3, "0")}`;
-      const baseTs = now - (13 - (r % 14)) * 86_400_000 + (r % 144) * 600_000;
-      for (let s = 0; s < 6; s++) {
-        const zeroedMidRun = s >= 3;
-        const basePrefix = 78_000 + s * 6_000;
-        const cacheRead = zeroedMidRun ? 0 : s === 0 ? 0 : basePrefix - 6_000;
-        const cacheWrite5m = s === 0 ? basePrefix : zeroedMidRun ? 12_000 : 6_000;
-        const uncachedIn = zeroedMidRun ? basePrefix : 2_400;
+    // A) module-1 (Multi-turn support agent, Claude Sonnet 4.6):
+    //    3,000 multi-step runs × 5 steps = 15,000 calls:
+    //    - High step-0 cold history cache writes (110k tokens after >5m gap) -> L2-10 (~$2.9k/14d pool)
+    //    - Oversized 48 KB raw tool payload (`search_records`) entering step 1 & re-read across 4 steps -> L0-29 (~$1.3k/14d pool)
+    //    - Steps 3..4 drop warm cache read mid-run within <5m -> L0-14 (provable ~$1,250/14d savings!)
+    const supStepMs = Math.floor((14 * 86_400_000) / 3_000);
+    for (let r = 0; r < 3_000; r++) {
+      const runId = `run-m1-${String(r + 1).padStart(4, "0")}`;
+      const sessionId = `session-${String((r % 400) + 1).padStart(3, "0")}`;
+      const baseTs = start14d + r * supStepMs;
+      const hasMidRunZero = r % 2 === 0;
+
+      for (let s = 0; s < 5; s++) {
+        const ts = baseTs + s * 6_000;
+        // Step 0 writes 110k cold history; Step 1 ingests +12k tokens from a 48KB raw tool result
+        const stepInTotal = s === 0 ? 110_000 : 110_000 + 12_000 + (s - 1) * 2_000;
+        const zeroedMidRun = hasMidRunZero && s >= 3;
+        const cacheRead = s === 0 || zeroedMidRun ? 0 : stepInTotal - (s === 1 ? 12_000 : 2_000);
+        const cacheWrite5m = s === 0 ? 110_000 : zeroedMidRun ? 12_000 : s === 1 ? 12_000 : 2_000;
+        const uncachedIn = zeroedMidRun ? stepInTotal - 12_000 : 1_800;
+
         traceLines.push(
           JSON.stringify({
             kind: "llm_call",
-            occurred_at: new Date(baseTs + s * 6_000).toISOString(),
+            occurred_at: new Date(ts).toISOString(),
             run_id: runId,
-            session_id: scopeId,
+            session_id: sessionId,
+            cache_scope_key: sessionId,
             surface: "support",
-            function_id: "support.copilot",
+            function_id: "module-1",
             model_id: "anthropic/claude-sonnet-4-6",
             input_tokens: uncachedIn,
             cached_input_tokens: cacheRead,
             cache_write_input_tokens: cacheWrite5m,
             cache_write_5m_input_tokens: cacheWrite5m,
-            output_tokens: 680,
+            output_tokens: 620,
+            outcome: "ok",
+          }),
+        );
+
+        // Emit explicit 48 KB raw tool dump between Step 0 and Step 1 (verified entering model context)
+        if (s === 0) {
+          traceLines.push(
+            JSON.stringify({
+              kind: "tool_call",
+              occurred_at: new Date(ts + 2_000).toISOString(),
+              run_id: runId,
+              function_id: "module-1",
+              tool_name: "search_records",
+              output_bytes: 49_152,
+              entered_model_tokens: 12_000,
+              outcome: "ok",
+            }),
+          );
+        }
+      }
+    }
+
+    // B) module-2 (Background analysis worker, Claude Sonnet 4.6):
+    //    2,400 normal runs + 350 failed traces that retry identical terminal 400 errors 3x -> L0-32 Exact Counterfactual (E)!
+    const m2StepMs = Math.floor((14 * 86_400_000) / 2_750);
+    for (let i = 0; i < 2_750; i++) {
+      const baseTs = start14d + i * m2StepMs + 1_500;
+      const isFailedRetryTrace = i % 8 === 0;
+      const runId = `run-m2-${String(i + 1).padStart(4, "0")}`;
+      if (isFailedRetryTrace) {
+        // 3 identical 400 invalid_request_error attempts inside same trace -> attempts 2 & 3 are exact avoidable waste (E)!
+        for (let attempt = 0; attempt < 3; attempt++) {
+          traceLines.push(
+            JSON.stringify({
+              kind: "llm_call",
+              occurred_at: new Date(baseTs + attempt * 1_500).toISOString(),
+              run_id: runId,
+              session_id: runId,
+              cache_scope_key: runId,
+              surface: "worker",
+              function_id: "module-2",
+              model_id: "anthropic/claude-sonnet-4-6",
+              input_tokens: 42_000,
+              cached_input_tokens: 0,
+              cache_write_input_tokens: 0,
+              output_tokens: 40,
+              outcome: "error",
+              error_code: "400_invalid_request_error",
+            }),
+          );
+        }
+      } else {
+        traceLines.push(
+          JSON.stringify({
+            kind: "llm_call",
+            occurred_at: new Date(baseTs).toISOString(),
+            run_id: runId,
+            session_id: runId,
+            cache_scope_key: runId,
+            surface: "worker",
+            function_id: "module-2",
+            model_id: "anthropic/claude-sonnet-4-6",
+            input_tokens: 16_000,
+            cached_input_tokens: 28_000,
+            cache_write_input_tokens: 0,
+            output_tokens: 850,
             outcome: "ok",
           }),
         );
       }
     }
 
-    // B) generateInsightReport (Anthropic claude-opus-4-6):
-    //    4,200 one-shot async jobs paying 2.0x 1h cache writes with 0 reads -> L0-17, plus terminal 4xx retries -> L0-32
-    for (let i = 0; i < 4200; i++) {
-      const baseTs = now - (13 - (i % 14)) * 86_400_000 + (i % 240) * 350_000;
-      const isTerminalErr = i % 7 === 0;
+    // C) module-3 (Structured ticket classification on flagship OpenAI gpt-5.4):
+    //    22,000 calls over 14d (~$2,160/14d ≈ $4,630/mo, ONLY flagship workflow -> clean 1:1 bench verification!)
+    const m3StepMs = Math.floor((14 * 86_400_000) / 22_000);
+    for (let i = 0; i < 22_000; i++) {
+      const baseTs = start14d + i * m3StepMs + 300;
       traceLines.push(
         JSON.stringify({
           kind: "llm_call",
           occurred_at: new Date(baseTs).toISOString(),
-          run_id: `run-ins-${i + 1}`,
-          session_id: `report-job-${i + 1}`,
-          surface: "analytics",
-          function_id: "generateInsightReport",
-          model_id: "anthropic/claude-opus-4-6",
-          input_tokens: 18_000,
-          cached_input_tokens: 0,
-          cache_write_input_tokens: 108_000,
-          cache_write_1h_input_tokens: 108_000,
-          output_tokens: isTerminalErr ? 40 : 1_800,
-          outcome: isTerminalErr ? "error" : "ok",
-          error_code: isTerminalErr ? "invalid_request_error" : undefined,
-          http_status: isTerminalErr ? 400 : 200,
-        }),
-      );
-    }
-
-    // C) classify_tickets (OpenAI gpt-5.4):
-    //    18,000 structured classification calls over 14d (~38,600/mo, ~$1,763/mo tiering target)
-    for (let i = 0; i < 18000; i++) {
-      const baseTs = now - (13 - (i % 14)) * 86_400_000 + (i % 720) * 115_000;
-      traceLines.push(
-        JSON.stringify({
-          kind: "llm_call",
-          occurred_at: new Date(baseTs).toISOString(),
-          run_id: `run-cls-${i + 1}`,
+          run_id: `run-m3-${i + 1}`,
           session_id: `triage-batch-${Math.floor(i / 40)}`,
+          cache_scope_key: `triage-batch-${Math.floor(i / 40)}`,
           surface: "triage",
-          function_id: "classify_tickets",
+          function_id: "module-3",
           model_id: "openai/gpt-5.4",
           input_tokens: 28_000,
           cached_input_tokens: 14_000,
           output_tokens: 480,
-          outcome: i % 80 === 0 ? "error" : "ok",
-          error_code: i % 80 === 0 ? "schema_validation_error" : undefined,
+          outcome: "ok",
         }),
       );
     }
@@ -230,7 +285,7 @@ def classify_tickets(ticket_payload: str):
       share: false,
     });
 
-    // 7. Synthetic Replay A/B Benchmark (12 cases, 6 critical) proving IMPROVED (mid-tier) vs REGRESSED (hard veto)
+    // 7. Synthetic Replay A/B Benchmark (12 cases, 6 critical) on module-3 proving IMPROVED (mid-tier) vs REGRESSED (hard veto)
     const caseSpecs: ReadonlyArray<{ readonly id: string; readonly critical: boolean }> = [
       { id: "billing-outage-critical", critical: true },
       { id: "duplicate-charge-refund", critical: true },
@@ -263,12 +318,12 @@ def classify_tickets(ticket_payload: str):
     }));
 
     const demoBenchConfig: BenchConfig = {
-      feature: "classify_tickets",
-      functionId: "classify_tickets",
+      feature: "module-3",
+      functionId: "module-3",
       targetRootKey: "flagship_model_overprovisioning",
       title: "Ticket Classifier Model Tiering (gpt-5.4 → gpt-5.4-mini / ultra-cheap)",
-      monthlyCalls: 38_571,
-      budgetUsd: 5.0,
+      monthlyCalls: 47_143,
+      budgetUsd: 2.0,
       baseline: {
         name: "baseline",
         description: "Current flagship routing (gpt-5.4)",
@@ -292,6 +347,7 @@ def classify_tickets(ticket_payload: str):
           model: "openai/gpt-4.1-nano",
         },
       ],
+      cases: demoCases,
     };
 
     const vetoedIds = new Set([
@@ -320,7 +376,6 @@ def classify_tickets(ticket_payload: str):
           costMicroUsd: known(13_620),
         };
       }
-      // Ultra-cheap model fails 4 of 6 critical cases -> REGRESSED hard veto!
       const failedCrit = tc.critical && vetoedIds.has(tc.id);
       return {
         text: JSON.stringify({ category: "general", priority: failedCrit ? "p3" : tc.critical ? "p1" : "p3" }),
@@ -354,6 +409,7 @@ def classify_tickets(ticket_payload: str):
 
     const merged: AuditReport = {
       ...rawAudit,
+      projectPath: "acme-ai-agents",
       verifications: [benchOut.result],
     };
 

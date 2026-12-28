@@ -903,6 +903,135 @@ export async function askAboutManual(questions: string[]) {
     assert.ok(html.includes("1 candidate blocked by verification"), "Blocked row must be counted as blocked, not pending pool");
     assert.equal(html.includes("unverified spend pool"), false, "Zero unverified spend pools should not emit pending pool warning");
 
+    // Verify P1 accounting fix: partial-group bench verification NEVER extrapolates one feature's % onto unbenchmarked sibling features
+    const partialGroupReport: AuditReport = {
+      ...report,
+      replays: undefined,
+      findings: [
+        {
+          id: "flagship-unbenched",
+          ruleId: "L2-01",
+          rootKey: "flagship_model_overprovisioning",
+          uxLevel: "L2",
+          economicEvidence: "A",
+          category: "D4_MODEL_REASONING",
+          severity: "high",
+          featureKey: "unbenched-opus",
+          title: "Flagship unbenched",
+          currentSpendMicroUsd: known(5_000_000_000), // $5,000 / 14d
+          addressableSpendMicroUsd: known(5_000_000_000),
+          estimatedSavings: {
+            microUsdRange: unavailable("addressable_spend_only"),
+            tokensRange: unavailable("addressable_spend_only"),
+            confidence: "medium",
+            requiresBenchVerification: true,
+            formula: "pool",
+          },
+          codeRefs: [],
+          traceEvidenceRefs: [],
+          remediation: { summary: "bench", steps: ["step"] },
+        },
+        {
+          id: "flagship-benched",
+          ruleId: "L2-01",
+          rootKey: "flagship_model_overprovisioning",
+          uxLevel: "L2",
+          economicEvidence: "A",
+          category: "D4_MODEL_REASONING",
+          severity: "high",
+          featureKey: "benched-classifier",
+          title: "Flagship benched",
+          currentSpendMicroUsd: known(1_000_000_000), // $1,000 / 14d
+          addressableSpendMicroUsd: known(1_000_000_000),
+          estimatedSavings: {
+            microUsdRange: unavailable("addressable_spend_only"),
+            tokensRange: unavailable("addressable_spend_only"),
+            confidence: "medium",
+            requiresBenchVerification: true,
+            formula: "pool",
+          },
+          codeRefs: [],
+          traceEvidenceRefs: [],
+          remediation: { summary: "bench", steps: ["step"] },
+        },
+      ],
+      verifications: [
+        {
+          schemaVersion: "trimto.bench.v2",
+          runId: "bench-partial-1",
+          generatedAt: new Date().toISOString(),
+          projectPath: "/tmp/proj",
+          feature: "benched-classifier",
+          targetRootKey: "flagship_model_overprovisioning",
+          budgetUsd: 2,
+          totalSpendMicroUsd: 100_000,
+          budgetTripped: false,
+          baseline: {
+            name: "baseline",
+            modelLabel: "gpt-5.4",
+            total: 10,
+            passed: 10,
+            criticalTotal: 4,
+            criticalPassed: 4,
+            passRate: 1,
+            totalTokens: 100_000,
+            totalCostMicroUsd: known(100_000),
+            costPerPassedMicroUsd: known(10_000),
+            p50Ms: 500,
+            p95Ms: 800,
+            outcomes: [],
+          },
+          candidates: [
+            {
+              name: "mid",
+              modelLabel: "gpt-5.4-mini",
+              total: 10,
+              passed: 10,
+              criticalTotal: 4,
+              criticalPassed: 4,
+              passRate: 1,
+              totalTokens: 100_000,
+              totalCostMicroUsd: known(30_000),
+              costPerPassedMicroUsd: known(3_000),
+              p50Ms: 300,
+              p95Ms: 500,
+              outcomes: [],
+            },
+          ],
+          verdicts: [
+            {
+              variantName: "mid",
+              verdict: "IMPROVED",
+              passDelta: 0,
+              costPerPassedDeltaPct: -70,
+              projectedMonthlyBaselineMicroUsd: known(Math.round((1_000_000_000 * 30) / 14)),
+              projectedMonthlyCandidateMicroUsd: known(Math.round((300_000_000 * 30) / 14)),
+              projectedMonthlySavingsMicroUsd: known(Math.round((700_000_000 * 30) / 14)),
+              calibratedMonthly: {
+                affectedMonthlyBaselineMicroUsd: Math.round((1_000_000_000 * 30) / 14),
+                afterMonthlyRangeMicroUsd: [
+                  Math.round((300_000_000 * 30) / 14),
+                  Math.round((300_000_000 * 30) / 14),
+                ],
+                savingsRangeMicroUsd: [
+                  Math.round((700_000_000 * 30) / 14),
+                  Math.round((700_000_000 * 30) / 14),
+                ],
+                effectiveReductionPctRange: [70, 70],
+                sampleSkewRatio: 1,
+                flags: [],
+              },
+              reasons: ["Improved"],
+            },
+          ],
+        },
+      ],
+    };
+    const partialHtml = renderAuditHtml(partialGroupReport, { lang: "en" });
+    assert.ok(partialHtml.includes("$700"), "Partial-group bench must report $700 savings strictly for the benchmarked feature");
+    assert.ok(partialHtml.includes("1/2 feat. verified"), "Partial-group bench must clearly show 1/2 features verified");
+    assert.equal(partialHtml.includes("$4,200"), false, "Must NEVER extrapolate 70% across the unbenchmarked $5,000 sibling feature");
+
     // Verify README documents $2 default + budgetUsd and CLI parses --budget
     const readmeEn = readFileSync(resolve(process.cwd(), "README.md"), "utf8");
     const readmeZh = readFileSync(resolve(process.cwd(), "README.zh-CN.md"), "utf8");
