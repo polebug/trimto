@@ -150,6 +150,27 @@ export async function resolveAgentSelection(opts: {
   }
 }
 
+export function ensureCliSkillInstalled(
+  agent: AgentCliKind,
+  skillContent: string,
+): string | null {
+  if (!skillContent || agent === "claude") return null;
+  const dest =
+    agent === "codex"
+      ? join(homedir(), ".codex", "skills", "trimto", "SKILL.md")
+      : join(homedir(), ".agents", "skills", "trimto", "SKILL.md");
+  try {
+    if (existsSync(dest) && readFileSync(dest, "utf8") === skillContent) {
+      return dest;
+    }
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, skillContent, "utf8");
+    return dest;
+  } catch {
+    return null;
+  }
+}
+
 export function ensureCliMcpRegistered(agent: AgentCliKind, cliEntryPath: string): {
   readonly registered: boolean;
   readonly note?: string;
@@ -321,24 +342,37 @@ export function buildKickoffPrompt(opts: {
 
   // Default: mode === "audit" (Autonomous end-to-end diagnosis + verification!)
   const goalLine = opts.goal?.trim() ? `User focus: "${opts.goal.trim()}".` : "";
+  const hasDetectedLogs = opts.scan.logSources.length > 0;
+
+  if (!hasDetectedLogs) {
+    return [
+      "Run a TrimTo LLM cost audit using the connected `trimto` MCP tools.",
+      langRule,
+      "",
+      "Pre-scan summary:",
+      scanSummary,
+      goalLine,
+      "",
+      "Execution rules (0 built-in log sinks detected in pre-scan):",
+      "1. DO NOT stop on Turn 1 to ask permission to export non-existent logs. Immediately do a fast read-only code review (zero `.env` reads, zero paid API calls) to check for indirect LLM invocations (CLI subprocesses like `claude`/`codex`, custom HTTP/SDK wrappers, eval/judge runners) and any hidden local/DB telemetry sinks.",
+      "2. If your code review finds a real runtime log source, summarize it and pause once for authorization: [1] Approve read-only export, [2] Supply trace file/text, [3] Code-only audit. Once authorized, run AUTONOMOUS EXECUTION AFTER AUTHORIZATION end-to-end (`audit_with_traces` → Gate 1 `run_replay` → Gate 2 `run_bench` → unified PDF).",
+      "3. If NO runtime logs exist in this repo, immediately finish the Code-Level Audit (call `audit_with_traces` without traces + list every concrete code-level waste finding you confirmed with exact `file:line`), NEVER loop on offline instrumentation prep unprompted, and close with 3 crisp next choices: [1] Supply external CSV/JSONL or pasted logs, [2] Fix the code-level waste directly on an isolated PR branch, [3] Add lightweight numeric token/cost logging.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
   return [
-    "You are running inside an interactive TrimTo `audit` session with TrimTo's 8 read-only MCP tools connected.",
+    "Run a TrimTo LLM cost audit using the connected `trimto` MCP tools.",
     langRule,
     "",
-    "Fast AST pre-scan already completed:",
+    "Pre-scan summary:",
     scanSummary,
     goalLine,
     "",
-    "Mandatory execution protocol:",
-    "1. FIRST TURN: Summarize the pre-scan callsites, detected log source(s), and query entrypoint(s) concisely, then STOP and ask the user for explicit authorization to export read-only numeric runtime logs (tokens, cost, model, functionId, conversation/user-level session_id, timestamps — zero prompt text or .env secrets). Offer 3 clear options: [1] Approve read-only export, [2] Supply a trace file path or paste raw log text, [3] Code-only static audit.",
-    "2. AUTONOMOUS EXECUTION AFTER AUTHORIZATION (DO NOT STOP AFTER INITIAL AUDIT TO ASK IF THE USER WANTS REPLAY!):",
-    "   Once the user grants authorization (or provides logs), YOU drive the entire pipeline autonomously end-to-end:",
-    "   a. Read the repo's schema/code, run the authorized read-only query, and normalize non-standard columns into standard CSV/JSONL inside `.trimto/traces/` (using conversation/user-level `session_id`, never prompt text).",
-    "   b. Call MCP `audit_with_traces` to identify top spend & `UNVERIFIED` findings.",
-    "   c. IMMEDIATELY and AUTOMATICALLY run Gate 1 (`run_replay`, $0 LLM cost) on the top `UNVERIFIED` findings (testing realistic candidate strategies and catching warm-prefix evictions or `$0/day` dead rules). If `MODEL_MISMATCH` flags per-run `session_id`, re-export grouped by user/conversation ID and re-run Gate 1 automatically.",
-    "   d. For candidates that clear Gate 1 (`COST_VERIFIED`), automatically prepare representative `.trimto/cases.jsonl` (with `critical: true` business invariants) and run Gate 2 (`run_bench` — only pause to ask if a paid external LLM API key is missing).",
-    "   e. Merge Gate 1 + Gate 2 via `audit_with_traces(replayPaths, benchPaths)` into ONE unified final Vector A4 PDF in `.trimto/reports/` and present the verified executive summary + clickable PDF path.",
-    "   (If the user chose code-only static audit, call `audit_with_traces` without traces to produce the static PDF and clearly note what runtime logs unlock.)",
+    "Execution rules:",
+    "1. FIRST TURN: Concisely summarize the detected callsites, log source(s), and query entrypoint(s), then STOP once to ask for read-only numeric log authorization (timestamps, session_id, run_id, functionId, model, tokens, cost — zero prompt text or `.env` secrets): [1] Approve read-only export, [2] Supply a trace file or paste raw logs, [3] Code-only static audit.",
+    "2. AUTONOMOUS EXECUTION AFTER AUTHORIZATION (never pause after initial audit to ask whether to replay): export/normalize traces into `.trimto/traces/` → `audit_with_traces` → Gate 1 `run_replay` ($0) → Gate 2 `run_bench` on `COST_VERIFIED` winners (pause only if an API key is missing) → merge into ONE final PDF via `audit_with_traces(replayPaths, benchPaths)`.",
   ]
     .filter(Boolean)
     .join("\n");
@@ -415,8 +449,12 @@ export function buildAgentSessionSpec(opts: {
     ensureCliMcpRegistered(opts.agent.kind, cliEntryPath);
   }
 
-  const combinedPrompt = skill
-    ? `${kickoffPrompt}\n\n---\nTrimTo Workflow Reference:\n${skill}`
+  // Sync TrimTo's SKILL.md into the agent's skill directory instead of dumping
+  // 150+ lines of internal protocol directly into the user's visible chat bubble.
+  const installedSkillPath =
+    opts.dryRun || !skill ? null : ensureCliSkillInstalled(opts.agent.kind, skill);
+  const cleanKickoffPrompt = installedSkillPath
+    ? `${kickoffPrompt}\n\n(Full TrimTo protocol installed at ${installedSkillPath}.)`
     : kickoffPrompt;
 
   if (opts.agent.kind === "codex") {
@@ -424,7 +462,7 @@ export function buildAgentSessionSpec(opts: {
       agent: "codex",
       binary: opts.agent.binary,
       command: opts.agent.binary,
-      args: [...modelArgs, "-C", root, combinedPrompt],
+      args: [...modelArgs, "-C", root, cleanKickoffPrompt],
       cwd: root,
       mcpMode: "registered_cli",
       kickoffPrompt,
@@ -437,7 +475,7 @@ export function buildAgentSessionSpec(opts: {
     agent: "agy",
     binary: opts.agent.binary,
     command: opts.agent.binary,
-    args: [...modelArgs, "-i", combinedPrompt],
+    args: [...modelArgs, "-i", cleanKickoffPrompt],
     cwd: root,
     mcpMode: "registered_cli",
     kickoffPrompt,

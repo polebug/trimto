@@ -178,7 +178,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<Record<stri
     return ok({
       protocolVersion: "2024-11-05",
       capabilities: { tools: {} },
-      serverInfo: { name: "trimto", version: "0.1.0" },
+      serverInfo: { name: "trimto", version: "0.1.2" },
     });
   }
 

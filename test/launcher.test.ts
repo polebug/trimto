@@ -50,7 +50,7 @@ export const run = () => generateText({ model: "anthropic/claude-sonnet-4-5", pr
       assert.ok(existsSync(gi));
       assert.ok(readFileSync(gi, "utf8").includes("*"));
 
-      // Codex spec uses -C <dir> and enforces never-push-to-main + one-PR-per-finding protocol
+      // Codex spec uses -C <dir>, keeps user chat prompt compact (never dumps full SKILL.md), and enforces PR safety
       const codexSpec = buildAgentSessionSpec({
         agent: { kind: "codex", binary: "/usr/local/bin/codex" },
         mode: "fix",
@@ -64,11 +64,25 @@ export const run = () => generateText({ model: "anthropic/claude-sonnet-4-5", pr
       });
       assert.equal(codexSpec.args[0], "-C");
       assert.equal(codexSpec.args[1], dir);
+      assert.equal(codexSpec.args[2].includes("# TrimTo — Autonomous LLM Cost Audit"), false);
       assert.ok(codexSpec.kickoffPrompt.includes("cut cold history window"));
       assert.ok(codexSpec.kickoffPrompt.includes("prefixHash"));
       assert.ok(codexSpec.kickoffPrompt.includes("NEVER commit or push directly to `main`"));
       assert.ok(codexSpec.kickoffPrompt.includes("trimto/fix-<short-slug>"));
       assert.ok(codexSpec.kickoffPrompt.includes("gh pr create --draft"));
+
+      // Zero-log-source audit skips pointless Turn-1 export prompt and instructs code review first
+      const zeroLogSpec = buildAgentSessionSpec({
+        agent: { kind: "codex", binary: "/usr/local/bin/codex" },
+        mode: "audit",
+        targetPath: dir,
+        scan,
+        cliEntryPath: "/fake/trimto/cli.js",
+        registerMcp: false,
+        dryRun: true,
+      });
+      assert.ok(zeroLogSpec.kickoffPrompt.includes("DO NOT stop on Turn 1 to ask permission to export non-existent logs"));
+      assert.equal(zeroLogSpec.args[2].includes("# TrimTo — Autonomous LLM Cost Audit"), false);
 
       // Bare `trimto fix` without a target enters full sequential PR-by-PR queue mode
       const queueFixSpec = buildAgentSessionSpec({

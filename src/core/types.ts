@@ -20,6 +20,8 @@ export type SdkKind =
   | "litellm"
   | "langchain"
   | "pydantic-ai"
+  | "direct-http"
+  | "cli-agent"
   | "unknown";
 
 export type ModelTier = "flagship" | "mid" | "light" | "unknown";

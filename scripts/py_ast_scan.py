@@ -48,7 +48,14 @@ def full_attr(node):
     return ".".join(parts)
 
 
-def detect_sdk(call_name, imports):
+DIRECT_LLM_HTTP_RE = re.compile(
+    r"https?://(?:api\.anthropic\.com/v1/messages|api\.openai\.com/v1/(?:chat/completions|responses)|generativelanguage\.googleapis\.com/v1(?:beta)?/models/|openrouter\.ai/api/v1/(?:chat/completions|responses))",
+    re.I,
+)
+CLI_META_ARG_RE = re.compile(r"^(?:mcp|--version|-v|--help|-h|login|logout|doctor)$", re.I)
+
+
+def detect_sdk(call_name, imports, node=None, env=None):
     if call_name.endswith("chat.completions.create") or call_name.endswith("responses.create") or call_name.endswith("completions.parse"):
         return ("openai", call_name.split(".")[-2] + "." + call_name.split(".")[-1])
     if call_name.endswith("messages.create") or call_name.endswith("messages.stream"):
@@ -63,6 +70,17 @@ def detect_sdk(call_name, imports):
         return ("pydantic-ai", "Agent")
     if call_name in ("ChatOpenAI", "ChatAnthropic", "create_react_agent") and any("langchain" in m or "langgraph" in m for m in imports):
         return ("langchain", call_name)
+    if node is not None and env is not None:
+        if call_name.endswith(".post") or call_name in ("requests.post", "httpx.post"):
+            url = const_str(node.args[0], env) if node.args else None
+            if url and DIRECT_LLM_HTTP_RE.search(url):
+                return ("direct-http", "http.post")
+        if call_name in ("subprocess.run", "subprocess.Popen", "subprocess.check_output", "run", "Popen"):
+            if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) and node.args[0].elts:
+                cmd = const_str(node.args[0].elts[0], env)
+                arg1 = const_str(node.args[0].elts[1], env) if len(node.args[0].elts) > 1 else None
+                if cmd in ("claude", "codex") and not (arg1 and CLI_META_ARG_RE.match(arg1)):
+                    return ("cli-agent", f"{cmd}-cli")
     return None
 
 
@@ -74,7 +92,7 @@ def scan_file(abs_path, rel_path):
         return [], []
 
     if not re.search(
-        r"completions\.create|responses\.create|messages\.create|messages\.stream|generate_content|litellm|ChatOpenAI|ChatAnthropic|create_react_agent|pydantic_ai",
+        r"completions\.create|responses\.create|messages\.create|messages\.stream|generate_content|litellm|ChatOpenAI|ChatAnthropic|create_react_agent|pydantic_ai|api\.anthropic\.com/v1/messages|api\.openai\.com/v1/(?:chat/completions|responses)|generativelanguage\.googleapis\.com|openrouter\.ai/api/v1|subprocess\.(?:run|Popen|check_output)",
         source,
     ):
         return [], []
@@ -106,7 +124,7 @@ def scan_file(abs_path, rel_path):
     def walk(node, ancestors):
         if isinstance(node, ast.Call):
             cname = full_attr(node.func)
-            det = detect_sdk(cname, imports)
+            det = detect_sdk(cname, imports, node, const_env)
             if det:
                 sdk, op = det
                 kw = {k.arg: k.value for k in node.keywords if k.arg}
