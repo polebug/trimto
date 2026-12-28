@@ -78,7 +78,7 @@ export async function runSupportCopilot(workspaceId: string, messages: unknown[]
 
 const REPORT_MODEL = 'anthropic/claude-opus-4-6';
 
-export async function generateInsightReport(snapshot: unknown) {
+export async function weeklyInsights(snapshot: unknown) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     const res = await generateText({
       model: REPORT_MODEL,
@@ -172,7 +172,7 @@ def classify_tickets(ticket_payload: str):
       }
     }
 
-    // B) generateInsightReport (Anthropic claude-opus-4-6):
+    // B) weekly_insights (Anthropic claude-opus-4-6):
     //    4,200 one-shot async jobs paying 2.0x 1h cache writes with 0 reads -> L0-17, plus terminal 4xx retries -> L0-32
     for (let i = 0; i < 4200; i++) {
       const baseTs = now - (13 - (i % 14)) * 86_400_000 + (i % 240) * 350_000;
@@ -184,7 +184,7 @@ def classify_tickets(ticket_payload: str):
           run_id: `run-ins-${i + 1}`,
           session_id: `report-job-${i + 1}`,
           surface: "analytics",
-          function_id: "generateInsightReport",
+          function_id: "weekly_insights",
           model_id: "anthropic/claude-opus-4-6",
           input_tokens: 18_000,
           cached_input_tokens: 0,
@@ -354,6 +354,7 @@ def classify_tickets(ticket_payload: str):
 
     const merged: AuditReport = {
       ...rawAudit,
+      projectPath: "demo-ai-app",
       verifications: [benchOut.result],
     };
 

@@ -822,7 +822,7 @@ async function main(): Promise<void> {
 
   if (command === "demo") {
     const started = performance.now();
-    const { audit, bench } = await runBuiltInDemo();
+    const { audit, bench } = await runBuiltInDemo({ redact: share });
     const elapsedMs = Math.round(performance.now() - started);
     if (flags.json) {
       process.stdout.write(`${JSON.stringify({ audit, bench }, null, 2)}\n`);
@@ -835,8 +835,8 @@ async function main(): Promise<void> {
       const written = writeReportOutput(
         outFlag,
         {
-          html: renderAuditHtml(audit, { lang, share: true, elapsedMs }),
-          md: renderAuditMarkdown(audit, { lang, share: true, elapsedMs }),
+          html: renderAuditHtml(audit, { lang, share, elapsedMs }),
+          md: renderAuditMarkdown(audit, { lang, share, elapsedMs }),
           json: JSON.stringify({ audit, bench }, null, 2),
         },
         typeof flags.format === "string" ? flags.format : undefined,

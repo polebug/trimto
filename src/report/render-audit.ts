@@ -121,7 +121,25 @@ function escapeHtml(s: string): string {
 }
 
 function formatBreakableCode(s: string): string {
-  return escapeHtml(s).replace(/([/_.,-])/g, "$1<wbr>");
+  // Allow clean line breaks after `/`, `.`, `_`, `,`, or long hyphenated segments —
+  // never split short suffixes like `feature-2` into `feature-` + `2`.
+  return escapeHtml(s)
+    .replace(/([/_.,])/g, "$1<wbr>")
+    .replace(/([a-zA-Z0-9]{4,}-)(?=[a-zA-Z0-9]{4,})/g, "$1<wbr>");
+}
+
+function renderScopeItemsHtml(features: string[]): string {
+  const shown = features.length <= 3 ? features : features.slice(0, 2);
+  const extra = features.length > 3 ? features.length - 2 : 0;
+  const items = shown.map((f) => {
+    const cls = f.length <= 18 ? ' class="nw"' : "";
+    const inner = f.length <= 18 ? escapeHtml(f) : formatBreakableCode(f);
+    return `<div class="scope-item"><code${cls}>${inner}</code></div>`;
+  });
+  if (extra > 0) {
+    items.push(`<div class="scope-item muted-xs">+${extra}</div>`);
+  }
+  return items.join("");
 }
 
 function formatFileLocHtml(loc: string): string {
@@ -1494,16 +1512,16 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
       return `
       <tr>
         <td class="nw" style="width:4.5%;"><strong>${escapeHtml(g.refNum)}</strong></td>
-        <td class="nw" style="width:12%;"><div>${uxLevelPillHtml(g.uxLevel, lang)}</div><div style="margin-top:3px;">${statusBadgeHtml(bound.status, lang)}</div></td>
-        <td style="width:${isFull ? "37.5%" : "51.5%"};">
+        <td class="nw" style="width:12.5%;"><div>${uxLevelPillHtml(g.uxLevel, lang)}</div><div style="margin-top:3px;">${statusBadgeHtml(bound.status, lang)}</div></td>
+        <td style="width:${isFull ? "35%" : "49%"};">
           <div><strong>${renderInlineHtml(g.title)}</strong></div>
           ${vSubHtml}
         </td>
-        <td class="scope-col" style="width:${isFull ? "12%" : "14%"};"><code>${formatBreakableCode(scopePreview(g.features))}</code></td>
+        <td class="scope-col" style="width:${isFull ? "15.5%" : "17%"};">${renderScopeItemsHtml(g.features)}</td>
         ${
           isFull
-            ? `<td class="num nw" style="width:9.5%;">${spendCellHtml}</td>
-        <td class="num nw" style="width:12%;">${afterCellHtml}</td>
+            ? `<td class="num nw" style="width:9%;">${spendCellHtml}</td>
+        <td class="num nw" style="width:11%;">${afterCellHtml}</td>
         <td class="num" style="width:12.5%;">${savingsCellHtml}</td>`
             : `<td class="nw" style="width:9%;">${severityPill(g.severity)}</td><td class="num" style="width:8%;">${groupHitCount(g, isFull)}</td>`
         }
@@ -2106,6 +2124,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   .bench-subblock + .bench-subblock { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--border); }
   .bench-subhead { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px; margin-bottom: 5px; font-size: 10.6px; break-after: avoid; page-break-after: avoid; }
   .scope-col { overflow-wrap: break-word; line-height: 1.42; }
+  .scope-item { line-height: 1.44; }
+  .scope-item + .scope-item { margin-top: 2px; }
   .matrix-th { white-space: normal; font-size: 9px; line-height: 1.3; vertical-align: bottom; }
   .matrix-case { overflow-wrap: break-word; }
   .ev-table { margin: 4px 0 6px; font-size: 10.1px; }
@@ -2283,7 +2303,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         <th>${zh ? "涉及模块" : "Scope"}</th>
         ${
           isFull
-            ? `<th class="num nw">${zh ? `${wDays}天支出池` : `${wDays}d Spend Pool`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? `可省 / 口径（${wDays}天）` : `Savings / Basis (${wDays}d)`}</th>`
+            ? `<th class="num nw">${zh ? `${wDays}天支出池` : `${wDays}d Spend`}</th><th class="num nw">${zh ? "优化后花费" : "After Fix"}</th><th class="num nw">${zh ? `可省 / 口径（${wDays}天）` : `Savings / Basis (${wDays}d)`}</th>`
             : `<th>${zh ? "等级" : "Sev."}</th><th class="num">${zh ? "命中处" : "Hits"}</th>`
         }
       </tr>
