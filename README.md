@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="https://trimto.polebug.com">Website</a> ·
   <a href="#what-trimto-does">Overview</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#how-trimto-keeps-savings-honest-and-safe">Quality Controls</a> ·
