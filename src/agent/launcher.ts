@@ -372,7 +372,7 @@ export function buildKickoffPrompt(opts: {
     "",
     "Execution rules:",
     "1. FIRST TURN: Concisely summarize the detected callsites, log source(s), and query entrypoint(s), then STOP once to ask for read-only numeric log authorization (timestamps, session_id, run_id, functionId, model, tokens, cost — zero prompt text or `.env` secrets): [1] Approve read-only export, [2] Supply a trace file or paste raw logs, [3] Code-only static audit.",
-    "2. AUTONOMOUS EXECUTION AFTER AUTHORIZATION (never pause after initial audit to ask whether to replay): export/normalize traces into `.trimto/traces/` → `audit_with_traces` → Gate 1 `run_replay` ($0) → Gate 2 `run_bench` on `COST_VERIFIED` winners (pause only if an API key is missing) → merge into ONE final PDF via `audit_with_traces(replayPaths, benchPaths)`.",
+    "2. AUTONOMOUS EXECUTION AFTER AUTHORIZATION (never pause after initial audit to ask whether to replay): export/normalize traces into `.trimto/traces/` → `audit_with_traces` → Gate 1 `run_replay` ($0) → Gate 2 `run_bench` on `COST_VERIFIED` winners (pause only if an API key is missing; never fake L2 LLM quality benches with `$0` local string scripts and never attach window-cut tests to L0 `toModelOutput` findings) → merge into ONE final PDF via `audit_with_traces(replayPaths, benchPaths)` (never prepend custom HTML cover pages or post-edit TrimTo's PDF).",
   ]
     .filter(Boolean)
     .join("\n");

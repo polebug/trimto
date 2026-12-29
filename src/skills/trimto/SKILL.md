@@ -46,12 +46,14 @@ Use this workflow whenever TrimTo launches an interactive session (`trimto`, `tr
    - Verify `|baselineFitErrorPct| <= 15%`. If `MODEL_MISMATCH` warns that `session_id` is per-run instead of per-conversation/user, automatically re-export grouped by `user_id`/`conversation_id` and re-run `run_replay`.
    - Automatically drop `COST_REGRESSION` (warm-prefix evictions, cache-write spikes, overhead) and `ZERO_IMPACT` (`$0/day`) candidates before Gate 2!
 2. **Gate 2 — Semantic Quality Replay (`run_bench`)**:
-   - For candidates that clear Gate 1 (`COST_VERIFIED`), automatically draft representative `.trimto/cases.jsonl` (marking non-negotiable business invariants `critical: true`) and run `run_bench(tracesPath)` to verify zero critical regressions (`IMPROVED`).
+   - **Strict `targetRootKey` hygiene**: Match `targetRootKey` strictly to the policy actually being tested. Never attach a lossy history window-cut (`window_cut` / `cold_compaction`) replay or bench to an L0 lossless `toModelOutput` finding (`oversized_tool_output`), which falsely marks lossless projection as `VERIFIED · BLOCKED`.
+   - **No fake `$0` string-script benches for L2 quality**: For quality-sensitive L2 changes (history truncation, prompt edits, model downgrades), `run_bench` MUST evaluate real model outputs (with real token/cost telemetry) on representative `.trimto/cases.jsonl` (marking non-negotiable business invariants `critical: true`). If no live LLM API key or budget is authorized, leave L2 quality verification honestly `UNVERIFIED` rather than fabricating `$0` local keyword-retention scripts that return missing `costUsd` (`INCOMPLETE`) or distort verdicts.
    - Only pause if a paid external LLM provider API key is missing or explicit budget approval is needed for live model calls.
 
 ### Step 5: Deliver ONE Unified Final Vector A4 PDF (Automatic)
-- Call `audit_with_traces` with `replayPaths` and `benchPaths` — TrimTo automatically writes `.trimto/reports/final-<timestamp>.pdf` (`.trimto/.gitignore` keeps it out of git) and applies Dual-Gate veto rules.
-- Present a concise executive summary of verified winners, blocked regressions, and the clickable PDF path.
+- Call `audit_with_traces` with `replayPaths` and `benchPaths` — TrimTo automatically writes `.trimto/reports/final-<timestamp>.pdf` (`.trimto/.gitignore` keeps it out of git), renders its own native Page 1 Executive Summary, and applies Dual-Gate veto rules.
+- **NEVER hand-craft or prepend a custom HTML cover page, or post-process/patch TrimTo's generated PDF.** TrimTo's output IS the complete, self-contained report.
+- Present a concise executive summary in chat along with the clickable PDF path.
 
 ---
 
