@@ -1,6 +1,6 @@
 {
   "name": "trimto",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Audit LLM spend across code and logs, verify savings with real-log replay, and protect answer quality.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/polebug/trimto#readme",
