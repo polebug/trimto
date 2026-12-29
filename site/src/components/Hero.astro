@@ -1,0 +1,158 @@
+---
+import { TERMINAL_TABS, type TerminalLineTone } from "../data/site-data";
+
+const toneClass: Record<TerminalLineTone, string> = {
+  cmd: "text-[#FFFCF6] font-medium",
+  plain: "text-[#CBD5E1]",
+  muted: "text-[#7D8590]",
+  ok: "text-[#34D399]",
+  accent: "text-[#FF8E61]",
+  danger: "text-[#F87171]",
+  info: "text-[#60A5FA]",
+};
+---
+
+<section id="top" class="border-b border-[var(--border)]">
+  <div class="mx-auto max-w-[1120px] px-5 pb-16 pt-12 sm:px-8 sm:pb-20 sm:pt-18">
+    <div class="grid gap-10 lg:grid-cols-12 lg:items-center lg:gap-10">
+      <div class="min-w-0 lg:col-span-5">
+        <div class="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11px] font-medium text-[var(--fg-muted)]">
+          <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-bg)] px-2 py-0.5 text-[var(--accent-text)]">
+            Apache-2.0
+          </span>
+          <span>Local-first</span>
+          <span aria-hidden="true" class="text-[var(--border-strong)]">·</span>
+          <span>Node &gt;= 22.18</span>
+          <span aria-hidden="true" class="text-[var(--border-strong)]">·</span>
+          <span class="tabular-nums">84 rules</span>
+        </div>
+
+        <h1 class="text-balance text-[32px] font-semibold leading-[1.08] text-[var(--fg)] sm:text-[38px] lg:text-[36px] xl:text-[38px]">
+          Trim the token waste.<br />
+          <span class="text-[var(--fg-subtle)]">Keep the quality.</span>
+        </h1>
+
+        <p class="mt-5 max-w-[52ch] text-pretty text-[15px] leading-[1.6] text-[var(--fg-muted)] sm:text-[16px]">
+          Local-first LLM cost audit, offline multi-day log replay, and quality hard-veto gates.
+          Connects directly to your machine’s Claude Code, Codex CLI, or agy — zero cloud backend, zero telemetry.
+        </p>
+
+        <div class="mt-7 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+          <div class="flex items-center justify-between gap-3 rounded border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--fg)]">
+            <code><span class="select-none text-[var(--fg-subtle)]">$ </span>npm i -g trimto</code>
+            <button
+              type="button"
+              data-copy="npm i -g trimto"
+              aria-label="Copy install command"
+              class="copy-btn rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+            >
+              Copy
+            </button>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 rounded border border-[var(--border)] bg-[var(--surface-muted)] px-3.5 py-2.5 font-mono text-[13px] text-[var(--fg-muted)]">
+            <code><span class="select-none text-[var(--fg-subtle)]">$ </span>npx trimto demo</code>
+            <button
+              type="button"
+              data-copy="npx trimto demo -o trimto-demo.pdf"
+              aria-label="Copy demo command"
+              class="copy-btn rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-sans text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+            >
+              Copy
+            </button>
+          </div>
+        </div>
+
+        <p class="mt-3 font-mono text-[12px] text-[var(--fg-subtle)]">
+          Offline demo requires no agent CLI or API key · Generates a full sample Vector A4 PDF.
+        </p>
+
+        <div class="mt-6 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-medium">
+          <a
+            href="#report"
+            class="inline-flex items-center gap-1.5 text-[var(--accent-text)] transition-opacity duration-150 hover:opacity-80"
+          >
+            Inspect sample report
+            <span aria-hidden="true">→</span>
+          </a>
+          <a
+            href="https://github.com/polebug/trimto"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            Source on GitHub
+          </a>
+          <a
+            href="https://www.npmjs.com/package/trimto"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            npm package
+          </a>
+        </div>
+      </div>
+
+      <div class="min-w-0 lg:col-span-7">
+        <div class="overflow-hidden rounded-lg border border-[var(--term-border)] bg-[var(--term-bg)] shadow-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--term-border)] bg-[var(--term-header)] px-3 py-2">
+            <div class="flex min-w-0 flex-wrap items-center gap-1" role="tablist" aria-label="CLI command demos">
+              <span class="mr-2 hidden items-center gap-1.5 sm:flex" aria-hidden="true">
+                <span class="size-2.5 rounded-full bg-[#3B434F]"></span>
+                <span class="size-2.5 rounded-full bg-[#3B434F]"></span>
+                <span class="size-2.5 rounded-full bg-[#3B434F]"></span>
+              </span>
+              {TERMINAL_TABS.map((tab, idx) => (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={idx === 0 ? "true" : "false"}
+                  aria-controls={`term-panel-${tab.id}`}
+                  data-term-tab={tab.id}
+                  data-term-cmd={tab.command}
+                  class={`term-tab rounded px-2 py-1 font-mono text-[11px] font-medium transition-colors duration-150 ${
+                    idx === 0
+                      ? "bg-[#242B35] text-[#FFFCF6]"
+                      : "text-[#8B949E] hover:bg-[#1E242D] hover:text-[#E2E8F0]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              id="term-copy-btn"
+              type="button"
+              data-copy={TERMINAL_TABS[0].command}
+              aria-label="Copy active terminal command"
+              class="copy-btn rounded border border-[#30363D] bg-[#0D1117] px-2 py-0.5 font-sans text-[11px] font-medium text-[#A6B0BD] transition-colors duration-150 hover:border-[#484F58] hover:text-[#FFFCF6]"
+            >
+              Copy
+            </button>
+          </div>
+
+          <div class="p-4 sm:p-5">
+            {TERMINAL_TABS.map((tab, idx) => (
+              <div
+                id={`term-panel-${tab.id}`}
+                role="tabpanel"
+                data-term-panel={tab.id}
+                class={idx === 0 ? "panel-fade" : "panel-fade hidden"}
+              >
+                <div class="mb-3 flex items-center justify-between border-b border-[#21262D] pb-2 font-mono text-[11px] text-[#7D8590]">
+                  <span class="truncate">{tab.command}</span>
+                  <span class="ml-3 shrink-0 tabular-nums text-[#8B949E]">{tab.meta}</span>
+                </div>
+                <pre class="overflow-x-auto font-mono text-[11.5px] leading-[1.7]">{tab.lines.map((line) => (
+                    <span class={`block ${toneClass[line.tone]}`}>{line.text}</span>
+                  ))}</pre>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

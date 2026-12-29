@@ -1,0 +1,80 @@
+---
+import { EVIDENCE_CODES, HONESTY_RULES, TIER_CODES } from "../data/site-data";
+---
+
+<section id="guarantees" class="scroll-mt-14 border-b border-[var(--border)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-16 sm:px-8 sm:py-20">
+    <div class="max-w-[60ch]">
+      <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+        Honesty & Safety Controls
+      </div>
+      <h2 class="mt-2 text-balance text-[26px] font-semibold leading-tight text-[var(--fg)] sm:text-[32px]">
+        No guessed savings. No silent quality regressions.
+      </h2>
+    </div>
+
+    <div class="mt-8 grid grid-cols-1 gap-px border border-[var(--border)] bg-[var(--border)] md:grid-cols-3">
+      {HONESTY_RULES.map((rule) => (
+        <div class="bg-[var(--surface)] p-6">
+          <div class="font-mono text-[12px] font-semibold text-[var(--accent-text)] tabular-nums">
+            {rule.num}
+          </div>
+          <h3 class="mt-3 text-[16px] font-semibold leading-snug text-[var(--fg)]">
+            {rule.title}
+          </h3>
+          <p class="mt-2.5 text-pretty text-[13.5px] leading-[1.6] text-[var(--fg-muted)]">
+            {rule.body}
+          </p>
+        </div>
+      ))}
+    </div>
+
+    <div class="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
+      <div class="rounded border border-[var(--border)] bg-[var(--surface)]">
+        <div class="border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+          Risk Tier Reference
+        </div>
+        <dl class="divide-y divide-[var(--border)]">
+          {TIER_CODES.map((t) => (
+            <div class="grid grid-cols-12 items-start gap-3 px-4 py-3 text-[13px]">
+              <dt class="col-span-3 flex items-center gap-2 sm:col-span-2">
+                <span
+                  class={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                    t.code === "L0" ? "badge-l0" : t.code === "L1" ? "badge-l1" : "badge-l2"
+                  }`}
+                >
+                  {t.code}
+                </span>
+              </dt>
+              <dd class="col-span-9 sm:col-span-10">
+                <span class="font-medium text-[var(--fg)]">{t.label}</span>
+                <span class="block text-[12.5px] text-[var(--fg-muted)]">{t.desc}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+
+      <div class="rounded border border-[var(--border)] bg-[var(--surface)]">
+        <div class="border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+          Accounting Basis Codes
+        </div>
+        <dl class="divide-y divide-[var(--border)]">
+          {EVIDENCE_CODES.map((e) => (
+            <div class="grid grid-cols-12 items-start gap-3 px-4 py-2.5 text-[13px]">
+              <dt class="col-span-2 sm:col-span-1">
+                <span class="inline-flex size-6 items-center justify-center rounded border border-[var(--border-strong)] bg-[var(--surface-muted)] font-mono text-[11px] font-semibold text-[var(--fg)]">
+                  {e.code}
+                </span>
+              </dt>
+              <dd class="col-span-10 sm:col-span-11">
+                <span class="font-medium text-[var(--fg)]">{e.label}</span>
+                <span class="block text-[12.5px] text-[var(--fg-muted)]">{e.desc}</span>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>

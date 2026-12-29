@@ -1,0 +1,349 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Header from "../components/Header.astro";
+import Hero from "../components/Hero.astro";
+import ProductionProof from "../components/ProductionProof.astro";
+import ReportShowcase from "../components/ReportShowcase.astro";
+import Workflow from "../components/Workflow.astro";
+import HonestyGuarantees from "../components/HonestyGuarantees.astro";
+import RulesAndCli from "../components/RulesAndCli.astro";
+import StackPrivacyFooter from "../components/StackPrivacyFooter.astro";
+---
+
+<BaseLayout>
+  <Header />
+  <main>
+    <Hero />
+    <ProductionProof />
+    <ReportShowcase />
+    <Workflow />
+    <HonestyGuarantees />
+    <RulesAndCli />
+    <StackPrivacyFooter />
+  </main>
+</BaseLayout>
+
+<script>
+  // Theme toggle
+  const themeBtn = document.getElementById("theme-toggle");
+  themeBtn?.addEventListener("click", () => {
+    const isDark = document.documentElement.classList.toggle("dark");
+    localStorage.setItem("trimto-theme", isDark ? "dark" : "light");
+  });
+
+  // Copy buttons
+  const bindCopyButton = (btn: HTMLButtonElement) => {
+    let resetTimer: number | undefined;
+    btn.addEventListener("click", async () => {
+      const value = btn.dataset.copy ?? "";
+      if (!value) return;
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      const prev = btn.dataset.labelOrig ?? btn.textContent ?? "Copy";
+      btn.dataset.labelOrig = prev;
+      btn.textContent = "Copied";
+      window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
+        btn.textContent = prev;
+      }, 1500);
+    });
+  };
+  document.querySelectorAll<HTMLButtonElement>(".copy-btn").forEach(bindCopyButton);
+
+  // Hero terminal tabs
+  const termTabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".term-tab"));
+  const termPanels = Array.from(document.querySelectorAll<HTMLElement>("[data-term-panel]"));
+  const termCopyBtn = document.getElementById("term-copy-btn") as HTMLButtonElement | null;
+
+  const setActiveTerm = (id: string) => {
+    termTabs.forEach((tab) => {
+      const active = tab.dataset.termTab === id;
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.classList.toggle("bg-[#242B35]", active);
+      tab.classList.toggle("text-[#FFFCF6]", active);
+      tab.classList.toggle("text-[#8B949E]", !active);
+      if (active && termCopyBtn && tab.dataset.termCmd) {
+        termCopyBtn.dataset.copy = tab.dataset.termCmd;
+      }
+    });
+    termPanels.forEach((panel) => {
+      panel.classList.toggle("hidden", panel.dataset.termPanel !== id);
+    });
+  };
+
+  termTabs.forEach((tab, idx) => {
+    tab.addEventListener("click", () => {
+      if (tab.dataset.termTab) setActiveTerm(tab.dataset.termTab);
+    });
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const nextIdx = (idx + (e.key === "ArrowRight" ? 1 : -1) + termTabs.length) % termTabs.length;
+        const nextTab = termTabs[nextIdx];
+        if (nextTab?.dataset.termTab) {
+          setActiveTerm(nextTab.dataset.termTab);
+          nextTab.focus();
+        }
+      }
+    });
+  });
+
+  // Report showcase view tabs
+  const reportTabs = Array.from(document.querySelectorAll<HTMLButtonElement>(".report-tab"));
+  const reportPanels = Array.from(document.querySelectorAll<HTMLElement>("[data-report-panel]"));
+
+  reportTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.reportTab;
+      if (!target) return;
+      reportTabs.forEach((t) => {
+        const active = t.dataset.reportTab === target;
+        t.setAttribute("aria-selected", active ? "true" : "false");
+        t.classList.toggle("bg-[var(--surface)]", active);
+        t.classList.toggle("text-[var(--fg)]", active);
+        t.classList.toggle("shadow-xs", active);
+        t.classList.toggle("text-[var(--fg-muted)]", !active);
+      });
+      reportPanels.forEach((p) => {
+        p.classList.toggle("hidden", p.dataset.reportPanel !== target);
+      });
+    });
+  });
+
+  // Summary tier filter
+  const tierFilters = Array.from(document.querySelectorAll<HTMLButtonElement>(".tier-filter"));
+  const reportRows = Array.from(document.querySelectorAll<HTMLElement>("[data-report-row]"));
+  const barRows = Array.from(document.querySelectorAll<HTMLElement>("[data-bar-row]"));
+
+  tierFilters.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tier = btn.dataset.tierFilter ?? "ALL";
+      tierFilters.forEach((b) => {
+        const active = b.dataset.tierFilter === tier;
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+        b.classList.toggle("bg-[var(--fg)]", active);
+        b.classList.toggle("text-[var(--bg)]", active);
+        b.classList.toggle("border-[var(--fg)]", active);
+        b.classList.toggle("bg-[var(--surface)]", !active);
+        b.classList.toggle("text-[var(--fg-muted)]", !active);
+        b.classList.toggle("border-[var(--border)]", !active);
+      });
+      reportRows.forEach((row) => {
+        row.classList.toggle("hidden", tier !== "ALL" && row.dataset.tier !== tier);
+      });
+      barRows.forEach((row) => {
+        row.classList.toggle("hidden", tier !== "ALL" && row.dataset.tier !== tier);
+      });
+    });
+  });
+
+  // Summary row expandable notes
+  document.querySelectorAll<HTMLButtonElement>("[data-row-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ref = btn.dataset.rowToggle;
+      if (!ref) return;
+      const detail = document.querySelector<HTMLElement>(`[data-row-detail="${ref}"]`);
+      const chevron = document.querySelector<HTMLElement>(`[data-row-chevron="${ref}"]`);
+      const expanded = btn.getAttribute("aria-expanded") === "true";
+      btn.setAttribute("aria-expanded", expanded ? "false" : "true");
+      detail?.classList.toggle("hidden", expanded);
+      if (chevron) chevron.textContent = expanded ? "+" : "−";
+    });
+  });
+
+  // Gate 2 variant filter & critical-only toggle
+  const variantBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".variant-btn"));
+  const variantRows = Array.from(document.querySelectorAll<HTMLElement>("[data-variant-row]"));
+  const variantCols = Array.from(document.querySelectorAll<HTMLElement>("[data-col-variant]"));
+  const critToggle = document.getElementById("crit-only-toggle");
+  const caseRows = Array.from(document.querySelectorAll<HTMLElement>("[data-case-row]"));
+
+  variantBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.variantFilter ?? "all";
+      variantBtns.forEach((b) => {
+        const active = b.dataset.variantFilter === target;
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+        b.classList.toggle("bg-[var(--fg)]", active);
+        b.classList.toggle("text-[var(--bg)]", active);
+        b.classList.toggle("text-[var(--fg-muted)]", !active);
+      });
+      variantRows.forEach((row) => {
+        const id = row.dataset.variantRow;
+        const show = target === "all" || id === "baseline" || id === target;
+        row.classList.toggle("hidden", !show);
+      });
+      variantCols.forEach((cell) => {
+        const col = cell.dataset.colVariant;
+        const show = target === "all" || col === "baseline" || col === target;
+        cell.classList.toggle("hidden", !show);
+      });
+    });
+  });
+
+  critToggle?.addEventListener("click", () => {
+    const active = critToggle.getAttribute("aria-pressed") === "true";
+    const next = !active;
+    critToggle.setAttribute("aria-pressed", next ? "true" : "false");
+    critToggle.classList.toggle("bg-[var(--fg)]", next);
+    critToggle.classList.toggle("text-[var(--bg)]", next);
+    critToggle.classList.toggle("border-[var(--fg)]", next);
+    critToggle.classList.toggle("bg-[var(--surface)]", !next);
+    critToggle.classList.toggle("text-[var(--fg-muted)]", !next);
+    critToggle.classList.toggle("border-[var(--border)]", !next);
+    caseRows.forEach((row) => {
+      row.classList.toggle("hidden", next && row.dataset.critical !== "true");
+    });
+  });
+
+  // PDF lightbox modal
+  const lightbox = document.getElementById("report-lightbox");
+  const openLightbox = () => {
+    lightbox?.classList.remove("hidden");
+    lightbox?.classList.add("flex");
+    document.body.style.overflow = "hidden";
+  };
+  const closeLightbox = () => {
+    lightbox?.classList.add("hidden");
+    lightbox?.classList.remove("flex");
+    document.body.style.overflow = "";
+  };
+  document.getElementById("open-lightbox-btn")?.addEventListener("click", openLightbox);
+  document.getElementById("lightbox-thumb-btn")?.addEventListener("click", openLightbox);
+  document.getElementById("close-lightbox-btn")?.addEventListener("click", closeLightbox);
+  lightbox?.addEventListener("click", (e) => {
+    if (e.target === lightbox) closeLightbox();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && lightbox && !lightbox.classList.contains("hidden")) {
+      closeLightbox();
+    }
+  });
+
+  // 84-rule catalog search & filters
+  const ruleSearch = document.getElementById("rule-search") as HTMLInputElement | null;
+  const ruleTierBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".rule-tier-btn"));
+  const ruleCatBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".rule-cat-btn"));
+  const ruleRows = Array.from(document.querySelectorAll<HTMLElement>("[data-rule-row]"));
+  const ruleStatus = document.getElementById("rule-count-status");
+  const ruleToggleAll = document.getElementById("rules-toggle-all");
+  const ruleEmpty = document.getElementById("rules-empty");
+  const ruleReset = document.getElementById("rules-reset-btn");
+
+  let activeTier = "ALL";
+  let activeCat = "ALL";
+  let showAll = false;
+  const PAGE_LIMIT = 18;
+
+  const applyRuleFilters = () => {
+    const query = (ruleSearch?.value ?? "").trim().toLowerCase();
+    const filtering = query.length > 0 || activeTier !== "ALL" || activeCat !== "ALL";
+    let matched = 0;
+    let shown = 0;
+
+    ruleRows.forEach((row) => {
+      const okTier = activeTier === "ALL" || row.dataset.ux === activeTier;
+      const okCat = activeCat === "ALL" || row.dataset.cat === activeCat;
+      const okQuery = query.length === 0 || (row.dataset.search ?? "").includes(query);
+      const isMatch = okTier && okCat && okQuery;
+      if (isMatch) {
+        matched += 1;
+        const visible = showAll || filtering || matched <= PAGE_LIMIT;
+        row.classList.toggle("hidden", !visible);
+        if (visible) shown += 1;
+      } else {
+        row.classList.add("hidden");
+      }
+    });
+
+    ruleEmpty?.classList.toggle("hidden", matched > 0);
+    if (ruleStatus) {
+      ruleStatus.textContent =
+        matched === 0 ? "0 matching rules" : `Showing ${shown} of ${matched} matching rules`;
+    }
+    if (ruleToggleAll) {
+      ruleToggleAll.classList.toggle("hidden", filtering || matched <= PAGE_LIMIT);
+      ruleToggleAll.textContent = showAll ? "Collapse to 18 rules" : `Show all ${matched} rules`;
+      ruleToggleAll.setAttribute("aria-expanded", showAll ? "true" : "false");
+    }
+  };
+
+  ruleSearch?.addEventListener("input", applyRuleFilters);
+
+  ruleTierBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeTier = btn.dataset.ruleTier ?? "ALL";
+      ruleTierBtns.forEach((b) => {
+        const active = b.dataset.ruleTier === activeTier;
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+        b.classList.toggle("bg-[var(--fg)]", active);
+        b.classList.toggle("text-[var(--bg)]", active);
+        b.classList.toggle("border-[var(--fg)]", active);
+        b.classList.toggle("bg-[var(--surface)]", !active);
+        b.classList.toggle("text-[var(--fg-muted)]", !active);
+        b.classList.toggle("border-[var(--border)]", !active);
+      });
+      applyRuleFilters();
+    });
+  });
+
+  ruleCatBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeCat = btn.dataset.ruleCat ?? "ALL";
+      ruleCatBtns.forEach((b) => {
+        const active = b.dataset.ruleCat === activeCat;
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+        b.classList.toggle("border-[var(--accent-border)]", active);
+        b.classList.toggle("bg-[var(--accent-bg)]", active);
+        b.classList.toggle("text-[var(--accent-text)]", active);
+        b.classList.toggle("border-[var(--border)]", !active);
+        b.classList.toggle("bg-[var(--surface)]", !active);
+        b.classList.toggle("text-[var(--fg-muted)]", !active);
+      });
+      applyRuleFilters();
+    });
+  });
+
+  ruleToggleAll?.addEventListener("click", () => {
+    showAll = !showAll;
+    applyRuleFilters();
+  });
+
+  ruleReset?.addEventListener("click", () => {
+    if (ruleSearch) ruleSearch.value = "";
+    activeTier = "ALL";
+    activeCat = "ALL";
+    showAll = false;
+    ruleTierBtns.forEach((b) => {
+      const active = b.dataset.ruleTier === "ALL";
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+      b.classList.toggle("bg-[var(--fg)]", active);
+      b.classList.toggle("text-[var(--bg)]", active);
+      b.classList.toggle("border-[var(--fg)]", active);
+      b.classList.toggle("bg-[var(--surface)]", !active);
+      b.classList.toggle("text-[var(--fg-muted)]", !active);
+      b.classList.toggle("border-[var(--border)]", !active);
+    });
+    ruleCatBtns.forEach((b) => {
+      const active = b.dataset.ruleCat === "ALL";
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+      b.classList.toggle("border-[var(--accent-border)]", active);
+      b.classList.toggle("bg-[var(--accent-bg)]", active);
+      b.classList.toggle("text-[var(--accent-text)]", active);
+      b.classList.toggle("border-[var(--border)]", !active);
+      b.classList.toggle("bg-[var(--surface)]", !active);
+      b.classList.toggle("text-[var(--fg-muted)]", !active);
+    });
+    applyRuleFilters();
+  });
+</script>

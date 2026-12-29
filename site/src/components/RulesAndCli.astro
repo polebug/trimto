@@ -1,0 +1,267 @@
+---
+import rulesData from "../data/rules.json";
+import {
+  CATEGORY_LABELS,
+  CLI_COMMANDS,
+  GITHUB_ACTION_YAML,
+  MORE_CLI_FLAGS,
+} from "../data/site-data";
+
+interface RuleEntry {
+  ruleId: string;
+  uxLevel: "L0" | "L1" | "L2";
+  defaultEvidence: string;
+  category: string;
+  providers: string[];
+  title: string;
+}
+
+const rules = rulesData.rules as RuleEntry[];
+
+const uxCounts = {
+  L0: rules.filter((r) => r.uxLevel === "L0").length,
+  L1: rules.filter((r) => r.uxLevel === "L1").length,
+  L2: rules.filter((r) => r.uxLevel === "L2").length,
+};
+
+const categoryOrder = [
+  "D1_CACHE",
+  "D2_LOOPS_CONTEXT",
+  "D5_RETRIES_BATCHING",
+  "D4_MODEL_REASONING",
+  "D3_TOOLS_PROMPTS",
+  "D7_OBSERVABILITY",
+  "D6_CLIFFS_TIERS",
+];
+
+const categories = categoryOrder
+  .map((key) => ({
+    key,
+    label: CATEGORY_LABELS[key] ?? key,
+    count: rules.filter((r) => r.category === key).length,
+  }))
+  .filter((c) => c.count > 0);
+---
+
+<section id="rules" class="scroll-mt-14 border-b border-[var(--border)] bg-[var(--surface)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-16 sm:px-8 sm:py-20">
+    <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div>
+        <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+          Rule Catalog
+        </div>
+        <h2 class="mt-2 text-balance text-[26px] font-semibold leading-tight text-[var(--fg)] sm:text-[32px]">
+          <span class="tabular-nums">{rules.length}</span> built-in audit rules. Extend with local plugins.
+        </h2>
+        <p class="mt-2.5 max-w-[60ch] text-pretty text-[14px] leading-[1.6] text-[var(--fg-muted)] sm:text-[15px]">
+          Exported directly from <code class="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[12px] text-[var(--fg)]">trimto rules --json</code>.
+          Add private rules in <code class="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[12px] text-[var(--fg)]">.trimto/rules/*.mjs</code> anytime.
+        </p>
+      </div>
+      <div id="rule-count-status" class="font-mono text-[12px] text-[var(--fg-subtle)] tabular-nums">
+        Showing 18 of {rules.length} rules
+      </div>
+    </div>
+
+    <div class="mt-7 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+      <!-- Search & Filter Bar -->
+      <div class="space-y-3 border-b border-[var(--border)] bg-[var(--surface-muted)] p-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="relative flex-1 sm:max-w-[380px]">
+            <label for="rule-search" class="sr-only">Search 84 built-in rules</label>
+            <svg class="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--fg-subtle)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              id="rule-search"
+              type="search"
+              placeholder="Search rule ID, title, or provider (e.g. cache, mcp, retry)..."
+              class="w-full rounded border border-[var(--border-strong)] bg-[var(--surface)] py-1.5 pl-8 pr-3 text-[13px] text-[var(--fg)] placeholder:text-[var(--fg-subtle)]"
+            />
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+            <button type="button" data-rule-tier="ALL" aria-pressed="true" class="rule-tier-btn rounded border border-[var(--fg)] bg-[var(--fg)] px-2 py-1 text-[var(--bg)] tabular-nums">
+              All ({rules.length})
+            </button>
+            <button type="button" data-rule-tier="L0" aria-pressed="false" class="rule-tier-btn rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[var(--fg-muted)] tabular-nums hover:text-[var(--fg)]">
+              L0 ({uxCounts.L0})
+            </button>
+            <button type="button" data-rule-tier="L1" aria-pressed="false" class="rule-tier-btn rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[var(--fg-muted)] tabular-nums hover:text-[var(--fg)]">
+              L1 ({uxCounts.L1})
+            </button>
+            <button type="button" data-rule-tier="L2" aria-pressed="false" class="rule-tier-btn rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-[var(--fg-muted)] tabular-nums hover:text-[var(--fg)]">
+              L2 ({uxCounts.L2})
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 font-mono text-[11px]">
+          <button type="button" data-rule-cat="ALL" aria-pressed="true" class="rule-cat-btn rounded border border-[var(--accent-border)] bg-[var(--accent-bg)] px-2 py-0.5 text-[var(--accent-text)]">
+            All categories
+          </button>
+          {categories.map((cat) => (
+            <button
+              type="button"
+              data-rule-cat={cat.key}
+              aria-pressed="false"
+              class="rule-cat-btn rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 text-[var(--fg-muted)] tabular-nums hover:text-[var(--fg)]"
+            >
+              {cat.label} ({cat.count})
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <!-- Rules List -->
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[640px] border-collapse text-left text-[12.5px]">
+          <thead>
+            <tr class="border-b border-[var(--border)] font-mono text-[11px] font-medium uppercase text-[var(--fg-subtle)]">
+              <th class="w-20 px-4 py-2">ID</th>
+              <th class="w-16 px-2 py-2">Tier</th>
+              <th class="w-14 px-2 py-2 text-center">Basis</th>
+              <th class="px-3 py-2">Rule</th>
+              <th class="w-40 px-3 py-2">Category</th>
+              <th class="w-36 px-4 py-2 text-right">Providers</th>
+            </tr>
+          </thead>
+          <tbody id="rules-tbody" class="divide-y divide-[var(--border)]">
+            {rules.map((r, idx) => (
+              <tr
+                data-rule-row
+                data-rule-id={r.ruleId}
+                data-ux={r.uxLevel}
+                data-cat={r.category}
+                data-search={`${r.ruleId} ${r.title} ${CATEGORY_LABELS[r.category] ?? r.category} ${r.providers.join(" ")}`.toLowerCase()}
+                class={`transition-colors duration-150 hover:bg-[var(--surface)] ${idx >= 18 ? "hidden" : ""}`}
+              >
+                <td class="px-4 py-2.5 font-mono text-[12px] font-semibold text-[var(--fg)] tabular-nums">
+                  {r.ruleId}
+                </td>
+                <td class="px-2 py-2.5">
+                  <span
+                    class={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                      r.uxLevel === "L0" ? "badge-l0" : r.uxLevel === "L1" ? "badge-l1" : "badge-l2"
+                    }`}
+                  >
+                    {r.uxLevel}
+                  </span>
+                </td>
+                <td class="px-2 py-2.5 text-center">
+                  <span class="inline-flex size-5 items-center justify-center rounded border border-[var(--border)] bg-[var(--surface-muted)] font-mono text-[10px] font-semibold text-[var(--fg-muted)]">
+                    {r.defaultEvidence}
+                  </span>
+                </td>
+                <td class="px-3 py-2.5 font-medium text-[var(--fg)]">{r.title}</td>
+                <td class="px-3 py-2.5 font-mono text-[11px] text-[var(--fg-muted)]">
+                  {CATEGORY_LABELS[r.category] ?? r.category}
+                </td>
+                <td class="px-4 py-2.5 text-right font-mono text-[11px] text-[var(--fg-subtle)]">
+                  {r.providers.join(", ")}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div id="rules-empty" class="hidden px-4 py-10 text-center">
+        <p class="text-[13px] text-[var(--fg-muted)]">No rules match the current search and filters.</p>
+        <button
+          id="rules-reset-btn"
+          type="button"
+          class="mt-3 rounded border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[12px] font-medium text-[var(--fg)] hover:bg-[var(--surface-muted)]"
+        >
+          Reset filters
+        </button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5">
+        <button
+          id="rules-toggle-all"
+          type="button"
+          aria-expanded="false"
+          class="rounded border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1 font-mono text-[11px] font-medium text-[var(--fg)] transition-colors duration-150 hover:bg-[var(--bg)]"
+        >
+          Show all {rules.length} rules
+        </button>
+        <a
+          href="https://github.com/polebug/trimto/blob/main/CONTRIBUTING.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="font-mono text-[11px] text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+        >
+          Contribute a rule (npm run new-rule) →
+        </a>
+      </div>
+    </div>
+
+    <!-- CLI & CI Guard -->
+    <div id="cli" class="scroll-mt-16 mt-16 pt-2">
+      <div class="max-w-[60ch]">
+        <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+          CLI & CI Guard
+        </div>
+        <h2 class="mt-2 text-balance text-[26px] font-semibold leading-tight text-[var(--fg)] sm:text-[32px]">
+          Five commands from first audit to PR blocking.
+        </h2>
+      </div>
+
+      <div class="mt-7 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div class="min-w-0 lg:col-span-6">
+          <div class="overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+            <div class="border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+              Core Commands
+            </div>
+            <div class="divide-y divide-[var(--border)]">
+              {CLI_COMMANDS.map((item) => (
+                <div class="flex flex-col gap-1 px-4 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
+                  <code class="shrink-0 font-mono text-[12.5px] font-semibold text-[var(--accent-text)]">
+                    {item.cmd}
+                  </code>
+                  <p class="text-[13px] leading-[1.5] text-[var(--fg-muted)] sm:text-right">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <details class="mt-4 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+            <summary class="cursor-pointer select-none bg-[var(--surface-muted)] px-4 py-2.5 font-mono text-[12px] font-medium text-[var(--fg)] hover:text-[var(--accent-text)]">
+              Standalone CLI flags & IDE setup (trimto setup)
+            </summary>
+            <div class="overflow-x-auto bg-[var(--term-bg)] p-4">
+              <pre class="font-mono text-[12px] leading-[1.65] text-[#CBD5E1]">{MORE_CLI_FLAGS}</pre>
+            </div>
+          </details>
+        </div>
+
+        <div class="min-w-0 lg:col-span-6">
+          <div class="overflow-hidden rounded-lg border border-[var(--term-border)] bg-[var(--term-bg)]">
+            <div class="flex items-center justify-between gap-2 border-b border-[var(--term-border)] bg-[var(--term-header)] px-4 py-2.5">
+              <span class="font-mono text-[11px] font-medium text-[#A6B0BD]">
+                .github/workflows/trimto.yml · ~2s · $0 API
+              </span>
+              <button
+                type="button"
+                data-copy={GITHUB_ACTION_YAML}
+                aria-label="Copy GitHub Actions workflow YAML"
+                class="copy-btn rounded border border-[#30363D] bg-[#0D1117] px-2 py-0.5 font-sans text-[11px] font-medium text-[#A6B0BD] transition-colors duration-150 hover:border-[#484F58] hover:text-[#FFFCF6]"
+              >
+                Copy
+              </button>
+            </div>
+            <div class="overflow-x-auto p-4">
+              <pre class="font-mono text-[11.5px] leading-[1.68] text-[#CBD5E1]">{GITHUB_ACTION_YAML}</pre>
+            </div>
+          </div>
+          <p class="mt-2.5 font-mono text-[11px] text-[var(--fg-subtle)]">
+            Includes public rates for OpenAI, Anthropic, Google Gemini & DeepSeek. Custom pricing in
+            <code class="text-[var(--fg-muted)]">~/.config/trimto/prices.json</code>.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

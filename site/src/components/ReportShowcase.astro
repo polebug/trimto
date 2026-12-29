@@ -1,0 +1,487 @@
+---
+import {
+  BENCH_CASES,
+  BENCH_VARIANTS,
+  REPORT_MAX_SPEND,
+  REPORT_ROWS,
+} from "../data/site-data";
+
+const tierBadgeClass = (tier: "L0" | "L1" | "L2") =>
+  tier === "L0" ? "badge-l0" : tier === "L1" ? "badge-l1" : "badge-l2";
+---
+
+<section id="report" class="scroll-mt-14 border-b border-[var(--border)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-16 sm:px-8 sm:py-20">
+    <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div>
+        <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+          Interactive Sample Report
+        </div>
+        <h2 class="mt-2 text-balance text-[26px] font-semibold leading-tight text-[var(--fg)] sm:text-[32px]">
+          Every dollar tied to code lines, replay proof, or a hard veto.
+        </h2>
+        <p class="mt-2.5 max-w-[60ch] text-pretty text-[14px] leading-[1.6] text-[var(--fg-muted)] sm:text-[15px]">
+          Generated locally from <code class="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-1.5 py-0.5 text-[12px] text-[var(--fg)]">trimto demo</code>
+          <span class="tabular-nums"> (14-day synthetic workload · 36,600 calls · $9,551.76 spend).</span>
+          Toggle between the ranked optimization summary, the Gate 2 quality matrix, and the original PDF export.
+        </p>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="Sample report views"
+        class="inline-flex shrink-0 self-start rounded border border-[var(--border)] bg-[var(--surface-muted)] p-0.5 sm:self-auto"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="report-view-summary"
+          data-report-tab="summary"
+          class="report-tab rounded-[3px] bg-[var(--surface)] px-3 py-1.5 text-[12px] font-medium text-[var(--fg)] shadow-xs transition-colors duration-150"
+        >
+          Summary (L0→L2)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="report-view-bench"
+          data-report-tab="bench"
+          class="report-tab rounded-[3px] px-3 py-1.5 text-[12px] font-medium text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+        >
+          Gate 2 Matrix
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="report-view-pdf"
+          data-report-tab="pdf"
+          class="report-tab rounded-[3px] px-3 py-1.5 text-[12px] font-medium text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+        >
+          PDF Export
+        </button>
+      </div>
+    </div>
+
+    <!-- View 1: Summary Table -->
+    <div
+      id="report-view-summary"
+      role="tabpanel"
+      data-report-panel="summary"
+      class="panel-fade mt-7 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3 sm:px-5">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-mono text-[11px] font-medium text-[var(--fg-subtle)]">Filter tier:</span>
+          <button
+            type="button"
+            data-tier-filter="ALL"
+            aria-pressed="true"
+            class="tier-filter rounded border border-[var(--fg)] bg-[var(--fg)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--bg)] tabular-nums transition-colors duration-150"
+          >
+            All (7)
+          </button>
+          <button
+            type="button"
+            data-tier-filter="L0"
+            aria-pressed="false"
+            class="tier-filter rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            L0 Zero Risk (4)
+          </button>
+          <button
+            type="button"
+            data-tier-filter="L1"
+            aria-pressed="false"
+            class="tier-filter rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            L1 Arch Verify (1)
+          </button>
+          <button
+            type="button"
+            data-tier-filter="L2"
+            aria-pressed="false"
+            class="tier-filter rounded border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--fg-muted)] tabular-nums transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            L2 Quality Risk (2)
+          </button>
+        </div>
+
+        <div class="flex items-center gap-3 font-mono text-[11px] text-[var(--fg-subtle)]">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-2 rounded-[2px] bg-[var(--bar-track)]" aria-hidden="true"></span>
+            Current 14d
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-2 rounded-[2px] bg-[var(--bar-after)]" aria-hidden="true"></span>
+            After fix
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-2 rounded-[2px] bg-[var(--bar-range)]" aria-hidden="true"></span>
+            Range
+          </span>
+        </div>
+      </div>
+
+      <!-- Verified Bar Summary -->
+      <div class="border-b border-[var(--border)] px-4 py-4 sm:px-5">
+        <div class="mb-3 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+          Verified cost reductions — Current 14d spend vs. after fix
+        </div>
+        <div class="space-y-3">
+          {REPORT_ROWS.filter((r) => r.afterLow !== undefined).map((row) => {
+            const currentPct = Math.round((row.spend14d / REPORT_MAX_SPEND) * 100);
+            const afterLowPct = Math.max(1.5, Math.round(((row.afterLow ?? 0) / REPORT_MAX_SPEND) * 100));
+            const afterHighPct = Math.max(afterLowPct, Math.round(((row.afterHigh ?? 0) / REPORT_MAX_SPEND) * 100));
+            return (
+              <div data-bar-row data-tier={row.tier} class="grid items-center gap-2 sm:grid-cols-12 sm:gap-4">
+                <div class="flex min-w-0 items-center gap-2 sm:col-span-4">
+                  <span class="font-mono text-[12px] font-medium text-[var(--fg-subtle)] tabular-nums">{row.ref}</span>
+                  <span class={`inline-flex shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${tierBadgeClass(row.tier)}`}>
+                    {row.tier}
+                  </span>
+                  <span class="truncate text-[12px] font-medium text-[var(--fg)]">{row.title}</span>
+                </div>
+                <div class="sm:col-span-3">
+                  <div class="space-y-1">
+                    <div class="h-2.5 w-full overflow-hidden rounded-[2px] bg-[var(--surface-muted)]">
+                      <div class="h-full rounded-[2px] bg-[var(--bar-track)]" style={`width: ${currentPct}%`}></div>
+                    </div>
+                    <div class="relative h-2.5 w-full overflow-hidden rounded-[2px] bg-[var(--surface-muted)]">
+                      <div class="absolute inset-y-0 left-0 rounded-[2px] bg-[var(--bar-range)]" style={`width: ${afterHighPct}%`}></div>
+                      <div class="absolute inset-y-0 left-0 rounded-[2px] bg-[var(--bar-after)]" style={`width: ${afterLowPct}%`}></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-4 text-[12px] tabular-nums sm:col-span-5 sm:justify-end">
+                  <div class="whitespace-nowrap font-mono text-[var(--fg-muted)] sm:text-right">
+                    <span class="block text-[var(--fg-subtle)]">{row.spendLabel}</span>
+                    <span class="block font-semibold text-[var(--fg)]">{row.afterLabel}</span>
+                  </div>
+                  <div class="min-w-[144px] whitespace-nowrap text-right font-mono">
+                    <span class="block font-semibold text-[var(--ok)]">{row.savingsLabel}</span>
+                    <span class="block text-[11px] text-[var(--fg-subtle)]">
+                      {row.pctText} · {row.basisLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <p class="mt-3 font-mono text-[11px] text-[var(--fg-subtle)]">
+          4 unverified spend pools stay excluded from the chart until replay or bench verification completes.
+        </p>
+      </div>
+
+      <!-- Ranked Audit Table -->
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[820px] border-collapse text-left text-[13px]">
+          <thead>
+            <tr class="border-b border-[var(--border)] bg-[var(--surface-muted)] font-mono text-[11px] font-medium uppercase text-[var(--fg-subtle)]">
+              <th class="whitespace-nowrap px-4 py-2.5 sm:pl-5">Ref</th>
+              <th class="whitespace-nowrap px-3 py-2.5">Tier & Status</th>
+              <th class="px-3 py-2.5">Root cause</th>
+              <th class="px-3 py-2.5">Scope</th>
+              <th class="whitespace-nowrap px-3 py-2.5 text-right">14d Pool</th>
+              <th class="whitespace-nowrap px-3 py-2.5 text-right">After fix</th>
+              <th class="whitespace-nowrap px-4 py-2.5 text-right sm:pr-5">Savings / Basis</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--border)]">
+            {REPORT_ROWS.map((row) => (
+              <tr
+                data-report-row
+                data-tier={row.tier}
+                class="group align-top transition-colors duration-150 hover:bg-[var(--surface-muted)]/70"
+              >
+                <td class="px-4 py-3 font-mono text-[12px] font-semibold text-[var(--fg)] tabular-nums sm:pl-5">
+                  {row.ref}
+                </td>
+                <td class="px-3 py-3">
+                  <div class="flex flex-col items-start gap-1">
+                    <span class={`inline-flex whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${tierBadgeClass(row.tier)}`}>
+                      {row.tierLabel}
+                    </span>
+                    <span
+                      class={`inline-flex whitespace-nowrap rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${
+                        row.status === "VERIFIED · SHIP"
+                          ? "badge-l0"
+                          : row.status === "UNVERIFIED"
+                            ? "badge-l1"
+                            : "border-[var(--border)] bg-[var(--surface-muted)] text-[var(--fg-subtle)]"
+                      }`}
+                    >
+                      {row.status}
+                    </span>
+                  </div>
+                </td>
+                <td class="px-3 py-3">
+                  <button
+                    type="button"
+                    data-row-toggle={row.ref}
+                    aria-expanded="false"
+                    class="flex w-full items-start justify-between gap-2 text-left font-medium text-[var(--fg)] hover:text-[var(--accent-text)]"
+                  >
+                    <span>{row.title}</span>
+                    <span
+                      data-row-chevron={row.ref}
+                      aria-hidden="true"
+                      class="mt-0.5 shrink-0 font-mono text-[11px] text-[var(--fg-subtle)]"
+                    >
+                      +
+                    </span>
+                  </button>
+                  <p
+                    data-row-detail={row.ref}
+                    class="mt-2 hidden border-l-2 border-[var(--border-strong)] pl-3 text-[12px] leading-[1.55] text-[var(--fg-muted)]"
+                  >
+                    {row.note}
+                  </p>
+                </td>
+                <td class="px-3 py-3 font-mono text-[11px] text-[var(--fg-muted)]">{row.scope}</td>
+                <td class="whitespace-nowrap px-3 py-3 text-right font-mono text-[12px] text-[var(--fg)] tabular-nums">{row.spendLabel}</td>
+                <td class="whitespace-nowrap px-3 py-3 text-right font-mono text-[12px] font-semibold text-[var(--fg)] tabular-nums">
+                  {row.afterLabel}
+                </td>
+                <td class="whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums sm:pr-5">
+                  <span
+                    class={`block text-[12px] font-semibold ${
+                      row.basisCode === "A" ? "text-[var(--fg-subtle)]" : "text-[var(--ok)]"
+                    }`}
+                  >
+                    {row.savingsLabel}
+                  </span>
+                  <span class="block text-[11px] text-[var(--fg-subtle)]">{row.basisLabel}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="border-t border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5 font-mono text-[11px] text-[var(--fg-subtle)] sm:px-5">
+        Click any row title to inspect verification notes. Ranked lexicographically: L0 → L1 → L2 over a 14-day window.
+      </div>
+    </div>
+
+    <!-- View 2: Gate 2 Quality Hard-Veto Matrix -->
+    <div
+      id="report-view-bench"
+      role="tabpanel"
+      data-report-panel="bench"
+      class="panel-fade mt-7 hidden overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+    >
+      <div class="flex flex-col justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+        <div>
+          <div class="font-mono text-[12px] font-semibold text-[var(--fg)]">
+            Ticket Classifier Model Tiering (gpt-5.4 → gpt-5.4-mini / ultra-cheap)
+          </div>
+          <div class="mt-0.5 font-mono text-[11px] text-[var(--fg-subtle)] tabular-nums">
+            classify_tickets · 12 cases (6 crit) · Bench spend $0.758 · Anchored slice $1,763/mo
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex rounded border border-[var(--border)] bg-[var(--surface)] p-0.5 font-mono text-[11px]">
+            <button type="button" data-variant-filter="all" aria-pressed="true" class="variant-btn rounded-[2px] bg-[var(--fg)] px-2 py-0.5 text-[var(--bg)]">
+              All
+            </button>
+            <button type="button" data-variant-filter="mid-tier" aria-pressed="false" class="variant-btn rounded-[2px] px-2 py-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
+              mid-tier
+            </button>
+            <button type="button" data-variant-filter="nano-too-weak" aria-pressed="false" class="variant-btn rounded-[2px] px-2 py-0.5 text-[var(--fg-muted)] hover:text-[var(--fg)]">
+              nano-too-weak
+            </button>
+          </div>
+          <button
+            id="crit-only-toggle"
+            type="button"
+            aria-pressed="false"
+            class="rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--fg-muted)] transition-colors duration-150 hover:text-[var(--fg)]"
+          >
+            Critical only (6)
+          </button>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto border-b border-[var(--border)]">
+        <table class="w-full min-w-[680px] border-collapse text-left text-[13px]">
+          <thead>
+            <tr class="border-b border-[var(--border)] font-mono text-[11px] font-medium uppercase text-[var(--fg-subtle)]">
+              <th class="px-4 py-2.5 sm:pl-5">Decision</th>
+              <th class="px-3 py-2.5">Variant</th>
+              <th class="px-3 py-2.5 text-right">Pass / Crit</th>
+              <th class="px-3 py-2.5 text-right">Sample / Pass</th>
+              <th class="px-3 py-2.5 text-right">P50</th>
+              <th class="px-4 py-2.5 text-right sm:pr-5">Calibrated / Mo</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--border)]">
+            {BENCH_VARIANTS.map((v) => (
+              <tr data-variant-row={v.id} class="align-top">
+                <td class="px-4 py-3 sm:pl-5">
+                  <span
+                    class={`inline-flex rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                      v.decision === "RECOMMENDED"
+                        ? "badge-l0"
+                        : v.decision === "REJECTED"
+                          ? "badge-danger"
+                          : "border-[var(--border-strong)] bg-[var(--surface-muted)] text-[var(--fg)]"
+                    }`}
+                  >
+                    {v.decision}
+                  </span>
+                </td>
+                <td class="px-3 py-3">
+                  <div class="font-medium text-[var(--fg)]">{v.description}</div>
+                  <div class="mt-0.5 font-mono text-[11px] text-[var(--fg-subtle)]">
+                    {v.name} · {v.model}
+                  </div>
+                  {v.vetoReason && (
+                    <div class="mt-2 rounded border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2.5 py-1.5 font-mono text-[11px] leading-[1.45] text-[var(--danger)]">
+                      {v.vetoReason}
+                    </div>
+                  )}
+                </td>
+                <td class="px-3 py-3 text-right font-mono tabular-nums">
+                  <div class="font-semibold text-[var(--fg)]">{v.passText}</div>
+                  <div class={`text-[11px] ${v.decision === "REJECTED" ? "font-semibold text-[var(--danger)]" : "text-[var(--fg-subtle)]"}`}>
+                    {v.critText}
+                  </div>
+                </td>
+                <td class="px-3 py-3 text-right font-mono tabular-nums">
+                  <div class="font-semibold text-[var(--fg)]">{v.sampleCost}</div>
+                  {v.costDelta && (
+                    <div class="text-[11px] text-[var(--ok)]">({v.costDelta})</div>
+                  )}
+                </td>
+                <td class="px-3 py-3 text-right font-mono text-[12px] text-[var(--fg-muted)] tabular-nums">
+                  {v.p50}
+                </td>
+                <td class="px-4 py-3 text-right font-mono tabular-nums sm:pr-5">
+                  <div class="font-semibold text-[var(--fg)]">{v.monthly}</div>
+                  <div
+                    class={`text-[11px] ${
+                      v.decision === "RECOMMENDED"
+                        ? "font-medium text-[var(--ok)]"
+                        : v.decision === "REJECTED"
+                          ? "font-semibold text-[var(--danger)]"
+                          : "text-[var(--fg-subtle)]"
+                    }`}
+                  >
+                    {v.monthlyNote}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[560px] border-collapse text-left text-[12px]">
+          <thead>
+            <tr class="border-b border-[var(--border)] bg-[var(--surface-muted)] font-mono text-[11px] font-medium uppercase text-[var(--fg-subtle)]">
+              <th class="px-4 py-2 sm:pl-5">Per-case verification matrix (12 cases)</th>
+              <th data-col-variant="baseline" class="px-3 py-2 text-right">Baseline (Base)</th>
+              <th data-col-variant="mid-tier" class="px-3 py-2 text-right">Mid-tier (Go)</th>
+              <th data-col-variant="nano-too-weak" class="px-4 py-2 text-right sm:pr-5">Nano-too-weak (No)</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--border)] font-mono">
+            {BENCH_CASES.map((tc) => (
+              <tr data-case-row data-critical={tc.critical ? "true" : "false"} class="hover:bg-[var(--surface-muted)]/60">
+                <td class="px-4 py-2 text-[var(--fg)] sm:pl-5">
+                  <span class="mr-2">{tc.id}</span>
+                  {tc.critical && (
+                    <span class="rounded bg-[var(--fg)] px-1.5 py-0.5 text-[9px] font-semibold uppercase text-[var(--bg)]">
+                      CRIT
+                    </span>
+                  )}
+                </td>
+                <td data-col-variant="baseline" class="px-3 py-2 text-right tabular-nums">
+                  <span class="font-semibold text-[var(--ok)]">PASS</span>
+                  <span class="ml-1.5 text-[11px] text-[var(--fg-subtle)]">$0.046</span>
+                </td>
+                <td data-col-variant="mid-tier" class="px-3 py-2 text-right tabular-nums">
+                  <span class="font-semibold text-[var(--ok)]">PASS</span>
+                  <span class="ml-1.5 text-[11px] text-[var(--fg-subtle)]">$0.014</span>
+                </td>
+                <td data-col-variant="nano-too-weak" class="px-4 py-2 text-right tabular-nums sm:pr-5">
+                  <span class={tc.nano === "REGR FAIL" ? "font-semibold text-[var(--danger)]" : "font-semibold text-[var(--ok)]"}>
+                    {tc.nano}
+                  </span>
+                  <span class="ml-1.5 text-[11px] text-[var(--fg-subtle)]">$0.0039</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- View 3: Authentic PDF Showcase -->
+    <div
+      id="report-view-pdf"
+      role="tabpanel"
+      data-report-panel="pdf"
+      class="panel-fade mt-7 hidden overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface-muted)] px-4 py-2.5 sm:px-5">
+        <span class="font-mono text-[11px] text-[var(--fg-muted)]">
+          docs/assets/report-showcase.png · Authentic Vector A4 PDF + Gate 2 matrix + CLI output
+        </span>
+        <button
+          id="open-lightbox-btn"
+          type="button"
+          class="rounded border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[11px] font-medium text-[var(--fg)] transition-colors duration-150 hover:border-[var(--border-strong)]"
+        >
+          Inspect full size
+        </button>
+      </div>
+      <div class="bg-[#11161D] p-3 sm:p-5">
+        <button
+          id="lightbox-thumb-btn"
+          type="button"
+          aria-label="Open full-size report screenshot"
+          class="block w-full overflow-hidden rounded border border-[#30363D]"
+        >
+          <img
+            src="/assets/report-showcase.png"
+            alt="TrimTo audit summary PDF, Gate 2 quality hard-veto verification matrix, and CLI output"
+            class="h-auto w-full"
+            loading="lazy"
+          />
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div
+    id="report-lightbox"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Full-size report preview"
+    class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 p-4 sm:p-8"
+  >
+    <div class="relative max-h-full max-w-[1320px] overflow-auto rounded-lg border border-[#30363D] bg-[#0D1117] p-2">
+      <button
+        id="close-lightbox-btn"
+        type="button"
+        aria-label="Close full-size preview"
+        class="sticky top-2 float-right z-10 rounded border border-[#484F58] bg-[#161B22] px-2.5 py-1 font-mono text-[11px] font-medium text-[#FFFCF6] hover:bg-[#242B35]"
+      >
+        Esc · Close
+      </button>
+      <img
+        src="/assets/report-showcase.png"
+        alt="TrimTo audit summary PDF, Gate 2 quality hard-veto verification matrix, and CLI output"
+        class="h-auto w-full rounded"
+      />
+    </div>
+  </div>
+</section>

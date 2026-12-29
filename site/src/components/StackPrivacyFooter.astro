@@ -1,0 +1,90 @@
+---
+import { PRIVACY_ITEMS, STACK_GROUPS } from "../data/site-data";
+---
+
+<section id="privacy" class="scroll-mt-14 border-b border-[var(--border)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-16 sm:px-8 sm:py-20">
+    <div class="grid grid-cols-1 gap-10 lg:grid-cols-12">
+      <div class="lg:col-span-6">
+        <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+          Supported Stack
+        </div>
+        <h2 class="mt-2 text-balance text-[24px] font-semibold leading-tight text-[var(--fg)] sm:text-[28px]">
+          Works with the SDKs and trace formats you already ship.
+        </h2>
+
+        <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {STACK_GROUPS.map((group) => (
+            <div class="rounded border border-[var(--border)] bg-[var(--surface)] p-4">
+              <h3 class="font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+                {group.heading}
+              </h3>
+              <ul class="mt-2.5 flex flex-wrap gap-1.5">
+                {group.items.map((item) => (
+                  <li class="rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--fg)]">
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div class="lg:col-span-6">
+        <div class="font-mono text-[11px] font-semibold uppercase text-[var(--ok)]">
+          Privacy Boundaries
+        </div>
+        <h2 class="mt-2 text-balance text-[24px] font-semibold leading-tight text-[var(--fg)] sm:text-[28px]">
+          Built to run inside real production repos without data exposure.
+        </h2>
+
+        <div class="mt-6 divide-y divide-[var(--border)] rounded border border-[var(--border)] bg-[var(--surface)]">
+          {PRIVACY_ITEMS.map((item) => (
+            <div class="flex items-start gap-3 p-4">
+              <svg class="mt-0.5 size-4 shrink-0 text-[var(--ok)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+              <div>
+                <h3 class="text-[14px] font-semibold text-[var(--fg)]">{item.title}</h3>
+                <p class="mt-0.5 text-[13px] leading-[1.55] text-[var(--fg-muted)]">{item.desc}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="bg-[var(--surface)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-10 sm:px-8">
+    <div class="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
+      <div>
+        <img src="/assets/trimto.svg" alt="TrimTo" width="96" height="26" class="theme-light-only h-5 w-auto" />
+        <img src="/assets/trimto-dark.svg" alt="TrimTo" width="96" height="26" class="theme-dark-only h-5 w-auto" />
+        <p class="mt-2 font-mono text-[12px] text-[var(--fg-subtle)]">
+          Trim the token waste. Keep the quality.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2 font-mono text-[12px] text-[var(--fg-muted)]">
+        <a href="https://github.com/polebug/trimto" target="_blank" rel="noopener noreferrer" class="transition-colors duration-150 hover:text-[var(--fg)]">
+          GitHub
+        </a>
+        <a href="https://www.npmjs.com/package/trimto" target="_blank" rel="noopener noreferrer" class="transition-colors duration-150 hover:text-[var(--fg)]">
+          npm (trimto@0.1.2)
+        </a>
+        <a href="https://github.com/polebug/trimto/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" class="transition-colors duration-150 hover:text-[var(--fg)]">
+          Contributing
+        </a>
+        <a href="https://github.com/polebug/trimto/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer" class="transition-colors duration-150 hover:text-[var(--fg)]">
+          中文 README
+        </a>
+        <a href="https://github.com/polebug/trimto/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="transition-colors duration-150 hover:text-[var(--fg)]">
+          Apache-2.0
+        </a>
+      </div>
+    </div>
+  </div>
+</footer>

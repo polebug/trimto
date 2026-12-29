@@ -1,0 +1,39 @@
+---
+import { PROOF_METRICS } from "../data/site-data";
+---
+
+<section id="results" aria-label="Production verification results" class="scroll-mt-14 border-b border-[var(--border)] bg-[var(--surface)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-10 sm:px-8 sm:py-12">
+    <div class="mb-6 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+      <div class="flex items-center gap-2 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+        <span class="size-1.5 rounded-full bg-[var(--ok)]" aria-hidden="true"></span>
+        Anonymized Production Result
+      </div>
+      <p class="font-mono text-[12px] text-[var(--fg-subtle)]">
+        Single core production AI agent · Same model · Zero quality regression
+      </p>
+    </div>
+
+    <div class="grid grid-cols-1 border border-[var(--border)] bg-[var(--bg)] sm:grid-cols-2 lg:grid-cols-4">
+      {PROOF_METRICS.map((metric, idx) => (
+        <div
+          class={`px-5 py-5 ${
+            idx > 0 ? "border-t border-[var(--border)] sm:border-t-0" : ""
+          } ${
+            idx % 2 === 1 ? "sm:border-l" : ""
+          } ${
+            idx >= 2 ? "sm:border-t lg:border-t-0" : ""
+          } ${
+            idx > 0 ? "lg:border-l" : ""
+          }`}
+        >
+          <div class="font-mono text-[24px] font-semibold leading-tight text-[var(--fg)] tabular-nums sm:text-[26px]">
+            {metric.value}
+          </div>
+          <div class="mt-2 text-[13px] font-medium text-[var(--fg)]">{metric.label}</div>
+          <div class="mt-0.5 text-[12px] text-[var(--fg-subtle)]">{metric.detail}</div>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>

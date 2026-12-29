@@ -1,0 +1,73 @@
+---
+import { MCP_TOOLS, WORKFLOW_STAGES } from "../data/site-data";
+---
+
+<section id="workflow" class="scroll-mt-14 border-b border-[var(--border)] bg-[var(--surface)]">
+  <div class="mx-auto max-w-[1120px] px-5 py-16 sm:px-8 sm:py-20">
+    <div class="max-w-[64ch]">
+      <div class="font-mono text-[11px] font-semibold uppercase text-[var(--accent-text)]">
+        Architecture
+      </div>
+      <h2 class="mt-2 text-balance text-[26px] font-semibold leading-tight text-[var(--fg)] sm:text-[32px]">
+        Your coding agent acts as player. TrimTo stays the read-only referee.
+      </h2>
+      <p class="mt-2.5 text-pretty text-[14px] leading-[1.6] text-[var(--fg-muted)] sm:text-[15px]">
+        Your local agent reads arbitrary log schemas, proposes minimal code patches, and opens PRs.
+        TrimTo’s deterministic local engine handles AST scanning, token pricing, multi-day cache replay, quality checks, and post-deploy verification.
+      </p>
+    </div>
+
+    <div class="mt-8 overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--bg)] p-2 sm:p-4">
+      <img
+        src="/assets/workflow-light.svg"
+        alt="TrimTo 4-stage workflow: Diagnose, Dual-Gate Verify, Ship PR-by-PR, Prove in Prod"
+        class="theme-light-only h-auto w-full rounded"
+      />
+      <img
+        src="/assets/workflow-dark.svg"
+        alt="TrimTo 4-stage workflow: Diagnose, Dual-Gate Verify, Ship PR-by-PR, Prove in Prod"
+        class="theme-dark-only h-auto w-full rounded"
+      />
+    </div>
+
+    <div class="mt-6 grid grid-cols-1 gap-px border border-[var(--border)] bg-[var(--border)] sm:grid-cols-2 lg:grid-cols-4">
+      {WORKFLOW_STAGES.map((stage) => (
+        <div class="bg-[var(--bg)] p-5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-bg)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--accent-text)] tabular-nums">
+              {stage.step}
+            </span>
+            <code class="font-mono text-[11px] font-medium text-[var(--fg-subtle)]">{stage.cmd}</code>
+          </div>
+          <h3 class="mt-3 text-[15px] font-semibold text-[var(--fg)]">{stage.title}</h3>
+          <ul class="mt-2.5 space-y-1.5 text-[13px] leading-[1.5] text-[var(--fg-muted)]">
+            {stage.points.map((pt) => (
+              <li class="flex items-start gap-2">
+                <span class="mt-[7px] size-1 shrink-0 rounded-full bg-[var(--border-strong)]" aria-hidden="true"></span>
+                <span>{pt}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+
+    <div class="mt-6 rounded border border-[var(--ok-border)] bg-[var(--ok-bg)] px-4 py-3">
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <span class="font-mono text-[11px] font-semibold uppercase text-[var(--ok)]">
+          8 Read-Only MCP Tools · 100% Local · Zero Telemetry
+        </span>
+        <span class="font-mono text-[11px] text-[var(--fg-muted)]">
+          Auto-wired into Claude Code / Codex CLI / agy
+        </span>
+      </div>
+      <div class="mt-2.5 flex flex-wrap gap-1.5">
+        {MCP_TOOLS.map((tool) => (
+          <code class="rounded border border-[var(--ok-border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--fg)]">
+            {tool}
+          </code>
+        ))}
+      </div>
+    </div>
+  </div>
+</section>

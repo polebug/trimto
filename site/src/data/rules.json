@@ -1,0 +1,1120 @@
+{
+  "total": 84,
+  "builtinCount": 84,
+  "customCount": 0,
+  "disabledRuleIds": [],
+  "loadedSources": [],
+  "warnings": [],
+  "rules": [
+    {
+      "ruleId": "L0-05",
+      "rootKey": "exact_duplicate_request",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Exact Duplicate Billed Requests Within 60s"
+    },
+    {
+      "ruleId": "L0-06",
+      "rootKey": "singleflight_missing",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Concurrent Identical Requests Missing Singleflight Coalescing"
+    },
+    {
+      "ruleId": "L0-07",
+      "rootKey": "cancelled_stream_billing",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Streaming Calls Continuing to Generate After Client Disconnect"
+    },
+    {
+      "ruleId": "L0-08",
+      "rootKey": "missing_anthropic_cache_control",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Missing Explicit Cache Breakpoints on Large Anthropic Prompts"
+    },
+    {
+      "ruleId": "L0-09",
+      "rootKey": "cache_breakpoint_after_volatile",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Anthropic Cache Breakpoint Placed After Volatile Content"
+    },
+    {
+      "ruleId": "L0-10",
+      "rootKey": "cache_breakpoint_limit_and_ttl_order",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Anthropic Cache Breakpoint Limit (>4) or Inverted TTL Order (5m Before 1h)"
+    },
+    {
+      "ruleId": "L0-11",
+      "rootKey": "claude_20_block_lookback_miss",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Claude 20-Block Lookback Limit Breaking Cache on Long Tool Loops"
+    },
+    {
+      "ruleId": "L0-12",
+      "rootKey": "tool_definition_order_drift",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Non-Deterministic Tool Definition Order Breaking Prompt Cache"
+    },
+    {
+      "ruleId": "L0-13",
+      "rootKey": "schema_serialization_drift",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Dynamic Schema Construction Breaking Prompt Prefix Stability"
+    },
+    {
+      "ruleId": "L0-14",
+      "rootKey": "mid_run_cache_zeroing",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Mid-Run Cache Zeroing Dropping Warm Prefix Within <5 Minutes"
+    },
+    {
+      "ruleId": "L0-15",
+      "rootKey": "warm_5m_cache_miss",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Warm <5m Cross-Run Cache Misses on Same Session & Scope"
+    },
+    {
+      "ruleId": "L0-16",
+      "rootKey": "cache_ttl_1h_overpay",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Suboptimal Cache Write TTL Based on Chronological Inter-Request Gaps"
+    },
+    {
+      "ruleId": "L0-17",
+      "rootKey": "cache_write_never_reused",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Cache Writes Never Reused Within TTL Window"
+    },
+    {
+      "ruleId": "L0-18",
+      "rootKey": "concurrent_cold_start_cache_stampede",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Concurrent Cold-Start Cache Write Stampede"
+    },
+    {
+      "ruleId": "L0-19",
+      "rootKey": "openai_cache_key_misconfig",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Randomized OpenAI `prompt_cache_key` Preventing Cache Reuse"
+    },
+    {
+      "ruleId": "L0-20",
+      "rootKey": "openai_cache_retention_mismatch",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "OpenAI Prompt Cache Retention / TTL Mismatched to Actual Reuse Gaps"
+    },
+    {
+      "ruleId": "L0-21",
+      "rootKey": "openai_responses_invalid_explicit_cache",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "OpenAI Responses Explicit Cache Mode Missing Breakpoint"
+    },
+    {
+      "ruleId": "L0-22",
+      "rootKey": "gemini_implicit_cache_miss",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Gemini Implicit Prefix Cache Defeated by Prefix Ordering"
+    },
+    {
+      "ruleId": "L0-23",
+      "rootKey": "gemini_explicit_cache_idle_storage",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Idle Gemini Explicit Context Cache Incurring Ongoing Storage Fees"
+    },
+    {
+      "ruleId": "L0-24",
+      "rootKey": "pretty_json_prompt_bloat",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Pretty-Printed `JSON.stringify(..., null, 2)` Bloat in Model Input"
+    },
+    {
+      "ruleId": "L0-25",
+      "rootKey": "tabular_json_to_toon",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Homogeneous Array-of-Objects Serialized as Verbose JSON (TOON Candidate)"
+    },
+    {
+      "ruleId": "L0-26",
+      "rootKey": "tabular_json_to_tsv",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Flat Scalar Table Serialized as JSON Array (Typed TSV Candidate)"
+    },
+    {
+      "ruleId": "L0-27",
+      "rootKey": "redundant_tool_result_wrapper",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Redundant Tool Result Wrapper or Double JSON Serialization"
+    },
+    {
+      "ruleId": "L0-28",
+      "rootKey": "mcp_double_payload",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "MCP `content` and `structuredContent` Both Forwarded Into Model Input"
+    },
+    {
+      "ruleId": "L0-29",
+      "rootKey": "oversized_tool_output",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Oversized Tool Outputs Entering Model Context (Lossless `toModelOutput` Opportunity)"
+    },
+    {
+      "ruleId": "L0-30",
+      "rootKey": "duplicate_tool_schema_injection",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Duplicate Tool Definitions Registered in the Same Request"
+    },
+    {
+      "ruleId": "L0-31",
+      "rootKey": "duplicate_attachment_resubmission",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Same Base64 Image/File Attachment Re-Submitted Inside a Loop"
+    },
+    {
+      "ruleId": "L0-32",
+      "rootKey": "retry_amplification",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Terminal Error Retries & Stacked Retry Layers Multiplying Failed Spend"
+    },
+    {
+      "ruleId": "L0-33",
+      "rootKey": "inner_tool_error_storm",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Inner Tool Error Storm Burning LLM Loop Steps on Repeated Failures"
+    },
+    {
+      "ruleId": "L0-34",
+      "rootKey": "no_progress_tool_loop",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "No-Progress Identical Tool Loop Repeating ≥3× Without State Change"
+    },
+    {
+      "ruleId": "L0-35",
+      "rootKey": "redundant_unchanged_file_read",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Agent Re-Reading the Same Unchanged File Multiple Times in One Run"
+    },
+    {
+      "ruleId": "L0-36",
+      "rootKey": "retry_amplification",
+      "uxLevel": "L0",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Stacked Retry Layers Multiplying Failed Calls"
+    },
+    {
+      "ruleId": "L0-37",
+      "rootKey": "repeated_json_repair_loop",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Repeated Identical JSON Repair Retries Instead of Structured Outputs"
+    },
+    {
+      "ruleId": "L0-38",
+      "rootKey": "provider_batch_eligible",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "openai",
+        "anthropic",
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Offline / Async Workload Running Synchronously (Eligible for 50% Batch API)"
+    },
+    {
+      "ruleId": "L0-39",
+      "rootKey": "flex_inference_eligible",
+      "uxLevel": "L0",
+      "defaultEvidence": "S",
+      "isLedgerHealth": false,
+      "category": "D6_CLIFFS_TIERS",
+      "providers": [
+        "google",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Offline / Latency-Tolerant Workload Eligible for Flex Inference Pricing"
+    },
+    {
+      "ruleId": "L0-40",
+      "rootKey": "priority_tier_surcharge",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D6_CLIFFS_TIERS",
+      "providers": [
+        "openai",
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Priority-Tier Surcharge (+50%) Paid on Eligible Workloads"
+    },
+    {
+      "ruleId": "L0-41",
+      "rootKey": "responses_background_discount",
+      "uxLevel": "L0",
+      "defaultEvidence": "E",
+      "isLedgerHealth": false,
+      "category": "D6_CLIFFS_TIERS",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "OpenAI Responses Background Job Missing Discounted 2h/8h Completion Window"
+    },
+    {
+      "ruleId": "L1-01",
+      "rootKey": "volatile_prefix_cache_killer",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Volatile Variables in System Prompt Prefix Breaking Prompt Cache"
+    },
+    {
+      "ruleId": "L1-02",
+      "rootKey": "mutated_history_append_only",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "In-Place Message History Mutation Breaking Append-Only Prefix Cache"
+    },
+    {
+      "ruleId": "L1-03",
+      "rootKey": "dynamic_tool_masking",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "openai",
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "`prepareStep` Mutating Tool Definitions Instead of Masking Allowed Tools"
+    },
+    {
+      "ruleId": "L1-04",
+      "rootKey": "eager_tool_schema_bloat",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Large Toolsets Eagerly Bound With Unused Tools (MCP Tool Search / `defer_loading`)"
+    },
+    {
+      "ruleId": "L1-05",
+      "rootKey": "deferred_tool_loading_config",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "anthropic",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Explicit `defer_loading: false` Disabling On-Demand Tool Discovery"
+    },
+    {
+      "ruleId": "L1-06",
+      "rootKey": "programmatic_tool_calling_candidate",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "anthropic",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "Multi-Step Read/Query Tool Chain Eligible for Programmatic Tool Calling (PTC)"
+    },
+    {
+      "ruleId": "L1-07",
+      "rootKey": "code_mode_deterministic_transform",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "LLM Prompt Performing Deterministic Sort/Filter/Aggregate Over Raw Data"
+    },
+    {
+      "ruleId": "L1-08",
+      "rootKey": "subagent_context_isolation",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Long Exploration / Search Runs Polluting Main Conversation Context"
+    },
+    {
+      "ruleId": "L1-09",
+      "rootKey": "oversized_static_prompt",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Monolithic Static System Prompt / Skill Loaded on Every Call"
+    },
+    {
+      "ruleId": "L1-10",
+      "rootKey": "recoverable_tool_result_offload",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Large Tool Payloads Retained Verbatim Across Many Turns (Recoverable Offload Candidate)"
+    },
+    {
+      "ruleId": "L1-11",
+      "rootKey": "stateful_session_pointer_check",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "openai",
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Stateful `previous_response_id` Combined With Full History Resend"
+    },
+    {
+      "ruleId": "L1-12",
+      "rootKey": "recoverable_tool_history_clearing",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Long Anthropic Tool Loops Without Context-Management Tool Clearing (`clear_tool_uses_20250919`)"
+    },
+    {
+      "ruleId": "L1-13",
+      "rootKey": "native_structured_output_missing",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Prompt-Only JSON Instructions + Manual Parsing Instead of Native Structured Outputs"
+    },
+    {
+      "ruleId": "L1-14",
+      "rootKey": "unbatched_loop_llm_calls",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Per-Item LLM Calls Inside Loops Without Chunking or Batching"
+    },
+    {
+      "ruleId": "L1-15",
+      "rootKey": "gemini_explicit_cache_roi",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "google"
+      ],
+      "source": "builtin",
+      "title": "High-Frequency Large-Context Gemini Route Eligible for Explicit Context Cache ROI Check"
+    },
+    {
+      "ruleId": "L1-16",
+      "rootKey": "rag_chunk_overlap_dedup",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "High RAG Chunk Overlap Injecting Duplicate Source Spans"
+    },
+    {
+      "ruleId": "L1-17",
+      "rootKey": "rag_retrieval_overfetch",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Unbounded RAG Retrieval Overfetch (`topK >= 20` Without Score Threshold)"
+    },
+    {
+      "ruleId": "L1-18",
+      "rootKey": "rag_missing_reranker",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Large Vector Candidate Pool Sent Directly to Main LLM Without Reranker"
+    },
+    {
+      "ruleId": "L1-19",
+      "rootKey": "redundant_embedding_calls",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Per-Item Uncached Embedding Calls Inside a Loop"
+    },
+    {
+      "ruleId": "L1-20",
+      "rootKey": "controlled_semantic_cache",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "High-Volume Single-Turn Route Eligible for Scoped Semantic Caching"
+    },
+    {
+      "ruleId": "L1-21",
+      "rootKey": "gemini_agentic_video_mode",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Static Full-Frame Gemini Video Analysis Eligible for Agentic Video Mode"
+    },
+    {
+      "ruleId": "L1-22",
+      "rootKey": "duplicate_multimodal_reupload",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Repeated Multimodal Document / PDF / Video Processing Across Queries"
+    },
+    {
+      "ruleId": "L1-23",
+      "rootKey": "output_length_truncation",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D5_RETRIES_BATCHING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Calls Hitting `length_limit` Truncation (Incomplete Output Pipeline)"
+    },
+    {
+      "ruleId": "L1-24",
+      "rootKey": "long_context_pricing_cliff",
+      "uxLevel": "L1",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D6_CLIFFS_TIERS",
+      "providers": [
+        "openai",
+        "anthropic",
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Requests Crossing Verified Long-Context Pricing Cliffs"
+    },
+    {
+      "ruleId": "L2-01",
+      "rootKey": "flagship_model_overprovisioning",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Flagship Model Spend Pool (L2 — Quality-Sensitive Tiering Candidate)"
+    },
+    {
+      "ruleId": "L2-02",
+      "rootKey": "adaptive_model_routing",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Mixed-Complexity Traffic Hard-Pinned to a Single Flagship Model (Adaptive Routing Candidate)"
+    },
+    {
+      "ruleId": "L2-03",
+      "rootKey": "excessive_reasoning_budget",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "OpenAI Reasoning Effort Spend Pool (L2 — Quality-Sensitive)"
+    },
+    {
+      "ruleId": "L2-04",
+      "rootKey": "excessive_reasoning_budget",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Anthropic Claude Thinking Budget Spend Pool (L2 — Quality-Sensitive)"
+    },
+    {
+      "ruleId": "L2-05",
+      "rootKey": "excessive_reasoning_budget",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Google Gemini Thinking Budget Spend Pool (L2 — Quality-Sensitive)"
+    },
+    {
+      "ruleId": "L2-06",
+      "rootKey": "verbosity_reduction",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "High Output Verbosity Spend Pool (L2 — UX-Sensitive)"
+    },
+    {
+      "ruleId": "L2-07",
+      "rootKey": "excessive_max_output_tokens",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Very High `max_output_tokens` Cap Compared to Observed Output Distribution (L2)"
+    },
+    {
+      "ruleId": "L2-08",
+      "rootKey": "system_prompt_pruning_pool",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D3_TOOLS_PROMPTS",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Large Uncached System Prompt With Extensive Examples / Prose (L2 Pruning Pool)"
+    },
+    {
+      "ruleId": "L2-09",
+      "rootKey": "sliding_window_prefix_bust",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Per-Turn History Front-Slicing Mutating Cached Prefix (L2)"
+    },
+    {
+      "ruleId": "L2-10",
+      "rootKey": "cache_write_cost_dominance",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Cold History Cache-Write Pool (L2 — Requires Dual-Gate Replay + Bench)"
+    },
+    {
+      "ruleId": "L2-11",
+      "rootKey": "clear_thinking_history_pool",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D4_MODEL_REASONING",
+      "providers": [
+        "anthropic"
+      ],
+      "source": "builtin",
+      "title": "Multi-Turn Claude Thinking History Accumulation (`clear_thinking_20251015` Pool · L2)"
+    },
+    {
+      "ruleId": "L2-12",
+      "rootKey": "lossy_tool_output_truncation_pool",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Irreversible Hard Truncation on Tool Output (Quality & Retry Risk · L2)"
+    },
+    {
+      "ruleId": "L2-13",
+      "rootKey": "image_resolution_downscaling_pool",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "openai",
+        "anthropic",
+        "google"
+      ],
+      "source": "builtin",
+      "title": "High-Resolution Vision Inputs (`detail: 'high'` / `mediaResolution: 'high'` · L2 Pool)"
+    },
+    {
+      "ruleId": "L2-14",
+      "rootKey": "video_fps_audio_reduction_pool",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "google",
+        "openai"
+      ],
+      "source": "builtin",
+      "title": "High-FPS Video Sampling Rate Configured (`fps >= 2` · L2 Pool)"
+    },
+    {
+      "ruleId": "L2-15",
+      "rootKey": "unbounded_agent_loop",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D2_LOOPS_CONTEXT",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "High-Step Multi-Step Runs / High Step Cap Pool (L2 — Quality-Sensitive)"
+    },
+    {
+      "ruleId": "L2-16",
+      "rootKey": "server_tool_fees",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D6_CLIFFS_TIERS",
+      "providers": [
+        "openai",
+        "anthropic",
+        "google"
+      ],
+      "source": "builtin",
+      "title": "Server-Side Web-Search / Grounding Fee Pool (L2 — Freshness-Sensitive)"
+    },
+    {
+      "ruleId": "L2-17",
+      "rootKey": "aggressive_semantic_cache_risk",
+      "uxLevel": "L2",
+      "defaultEvidence": "A",
+      "isLedgerHealth": false,
+      "category": "D1_CACHE",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Unscoped / Low-Threshold Semantic Cache Reusing Final Answers (Accuracy & Leak Risk · L2)"
+    },
+    {
+      "ruleId": "D7.1",
+      "rootKey": "uninstrumented_callsites",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "LLM Callsites Missing Telemetry / `functionId` Attribution (Ledger Health)"
+    },
+    {
+      "ruleId": "D7.2",
+      "rootKey": "telemetry_strips_cost_metadata",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Telemetry `recordInputs/Outputs: false` Without Verified Numeric Usage (Ledger Health)"
+    },
+    {
+      "ruleId": "L0-01",
+      "rootKey": "non_cash_subscription_usage",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Fixed-Quota Subscription Calls Excluded From Cash Savings (Ledger Health)"
+    },
+    {
+      "ruleId": "L0-02",
+      "rootKey": "duplicate_telemetry_events",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Duplicate Telemetry Events Deduplicated (Ledger Health)"
+    },
+    {
+      "ruleId": "L0-03",
+      "rootKey": "unknown_model_pricing",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Unlisted / Custom Model IDs Missing From Price Catalog (Ledger Health)"
+    },
+    {
+      "ruleId": "L0-04",
+      "rootKey": "token_bucket_double_counting",
+      "uxLevel": "L0",
+      "defaultEvidence": "L",
+      "isLedgerHealth": true,
+      "category": "D7_OBSERVABILITY",
+      "providers": [
+        "all"
+      ],
+      "source": "builtin",
+      "title": "Token Bucket Double Counting in Telemetry Ingestion"
+    }
+  ]
+}
