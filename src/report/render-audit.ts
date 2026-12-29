@@ -525,6 +525,7 @@ interface EffectiveRowEconomics {
     | "verified_calibrated"
     | "verified_sample"
     | "verified_blocked"
+    | "verified_tradeoff"
     | "exact_or_sim"
     | "pool_only"
     | "none";
@@ -549,6 +550,16 @@ function resolveEffectiveRowEconomics(
       savingsRangeMicroUsd: spend !== null ? [0, 0] : null,
       basis: "verified_blocked",
       basisLabel: zh ? "实测拦截" : "Blocked",
+    };
+  }
+
+  if (bound.status === "verified_tradeoff") {
+    return {
+      spendMicroUsd: spend,
+      afterRangeMicroUsd: null,
+      savingsRangeMicroUsd: null,
+      basis: "verified_tradeoff",
+      basisLabel: zh ? "待权衡 / 未闭环" : "Incomplete / Tradeoff",
     };
   }
 
@@ -1135,6 +1146,7 @@ function renderImpactSvg(
     ({ eff }) => eff.basis === "pool_only" || eff.basis === "verified_sample",
   ).length;
   const blockedCount = allPriced.filter(({ eff }) => eff.basis === "verified_blocked").length;
+  const tradeoffCount = allPriced.filter(({ eff }) => eff.basis === "verified_tradeoff").length;
 
   const footnoteParts: string[] = [];
   if (overflowCount > 0) {
@@ -1156,6 +1168,13 @@ function renderImpactSvg(
       zh
         ? `${blockedCount} 项候选因验真未通过已拦截`
         : `${blockedCount} candidate${blockedCount === 1 ? "" : "s"} blocked by verification`,
+    );
+  }
+  if (tradeoffCount > 0) {
+    footnoteParts.push(
+      zh
+        ? `${tradeoffCount} 项候选验真未闭环或待权衡`
+        : `${tradeoffCount} candidate${tradeoffCount === 1 ? "" : "s"} incomplete / tradeoff`,
     );
   }
 
@@ -1587,18 +1606,130 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const byRef = bindVerifications(allMajor, verifications, replays);
   const hasAnyVerified = Array.from(byRef.values()).some((b) => b.benches.length > 0 || b.replays.length > 0);
 
-  // Compute progress KPIs against audit findings
-  const needReplayGroups = allMajor.filter((g) => g.verificationGate === "replay_required");
-  const noReplayCount = allMajor.filter((g) => g.verificationGate === "infra").length;
-  const verifiedBoundGroups = allMajor.filter(
-    (g) => (byRef.get(g.refNum)?.benches.length ?? 0) > 0 || (byRef.get(g.refNum)?.replays.length ?? 0) > 0,
+  const isFull = report.mode === "full";
+  const hasAnyPricedMajor =
+    isFull && allMajor.some((g) => g.totalSpendMicroUsd !== null && g.totalSpendMicroUsd > 0);
+  const rawPrimaryGroups = hasAnyPricedMajor
+    ? allMajor.filter((g) => {
+        const b = byRef.get(g.refNum);
+        const hasMoney = g.totalSpendMicroUsd !== null && g.totalSpendMicroUsd > 0;
+        const hasVer = (b?.benches.length ?? 0) > 0 || (b?.replays.length ?? 0) > 0;
+        return hasMoney || hasVer;
+      })
+    : allMajor;
+  const unattributedStaticGroups = hasAnyPricedMajor
+    ? allMajor.filter((g) => !rawPrimaryGroups.includes(g))
+    : [];
+
+  // Re-index primary groups cleanly (3.1, 3.2, ...) and mirror their bound verification lookup
+  const primaryGroups: GroupedRootCause[] = rawPrimaryGroups.map((g, idx) => ({
+    ...g,
+    refNum: `3.${idx + 1}`,
+  }));
+  const primaryByRef = new Map<string, BoundVerificationSummary>();
+  rawPrimaryGroups.forEach((orig, idx) => {
+    primaryByRef.set(`3.${idx + 1}`, byRef.get(orig.refNum)!);
+  });
+
+  // Compute progress KPIs against primary findings (so unattributed static advisories don't dilute verification progress)
+  const needReplayGroups = primaryGroups.filter((g) => g.verificationGate === "replay_required");
+  const noReplayCount = primaryGroups.filter((g) => g.verificationGate === "infra").length;
+  const verifiedBoundGroups = primaryGroups.filter(
+    (g) => (primaryByRef.get(g.refNum)?.benches.length ?? 0) > 0 || (primaryByRef.get(g.refNum)?.replays.length ?? 0) > 0,
   );
   const feasibleGroupCount = verifiedBoundGroups.filter(
-    (g) => byRef.get(g.refNum)?.status === "verified_ship",
+    (g) => primaryByRef.get(g.refNum)?.status === "verified_ship",
   ).length;
   const blockedGroupCount = verifiedBoundGroups.filter(
-    (g) => byRef.get(g.refNum)?.status === "verified_blocked",
+    (g) => primaryByRef.get(g.refNum)?.status === "verified_blocked",
   ).length;
+  const tradeoffGroupCount = verifiedBoundGroups.filter(
+    (g) => primaryByRef.get(g.refNum)?.status === "verified_tradeoff",
+  ).length;
+
+  // Build concise, jargon-free Page 1 Executive Takeaway (only in full trace mode)
+  const executiveTakeawayHtml = (() => {
+    if (!isFull || primaryGroups.length === 0) return "";
+    let readyCount = 0;
+    let readySavLo = 0;
+    let readySavHi = 0;
+    let pendingCount = 0;
+    for (const g of primaryGroups) {
+      const bound = primaryByRef.get(g.refNum)!;
+      const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
+      if (
+        (eff.basis === "verified_calibrated" || eff.basis === "exact_or_sim") &&
+        eff.savingsRangeMicroUsd &&
+        eff.savingsRangeMicroUsd[1] > 0
+      ) {
+        readyCount += 1;
+        readySavLo += eff.savingsRangeMicroUsd[0];
+        readySavHi += eff.savingsRangeMicroUsd[1];
+      } else if (eff.basis === "pool_only" || eff.basis === "verified_sample") {
+        pendingCount += 1;
+      }
+    }
+    const accent =
+      readyCount > 0 ? "#15803d" : hasAnyVerified && feasibleGroupCount === 0 ? "#b45309" : "#2563eb";
+    let bodyText = "";
+    if (readyCount > 0) {
+      const savTxt = fmtRangeTuple([readySavLo, readySavHi]);
+      const parts: string[] = [];
+      parts.push(
+        zh
+          ? `<strong>${readyCount} 项</strong>可证或已实测可行的优化（${wDays}天合计可省 <strong>${escapeHtml(savTxt)}</strong>，各方案可能存在重叠）`
+          : `<strong>${readyCount}</strong> provable or verified optimization${readyCount === 1 ? "" : "s"} ready (up to <strong>${escapeHtml(savTxt)}</strong> / ${wDays}d before overlap)`,
+      );
+      if (blockedGroupCount > 0) {
+        parts.push(
+          zh
+            ? `<strong>${blockedGroupCount} 项</strong>候选未通过回放或质量检查已拦截`
+            : `<strong>${blockedGroupCount}</strong> candidate${blockedGroupCount === 1 ? "" : "s"} blocked by replay/quality checks`,
+        );
+      }
+      if (tradeoffGroupCount > 0) {
+        parts.push(
+          zh
+            ? `<strong>${tradeoffGroupCount} 项</strong>待权衡或验真未闭环`
+            : `<strong>${tradeoffGroupCount}</strong> incomplete/tradeoff`,
+        );
+      }
+      if (pendingCount > 0) {
+        parts.push(
+          zh
+            ? `<strong>${pendingCount} 项</strong>支出池待实测`
+            : `<strong>${pendingCount}</strong> spend pool${pendingCount === 1 ? "" : "s"} pending verification`,
+        );
+      }
+      bodyText = parts.join(zh ? "；" : "; ") + (zh ? "。" : ".");
+    } else if (hasAnyVerified) {
+      const statusBits: string[] = [];
+      if (blockedGroupCount > 0) {
+        statusBits.push(
+          zh
+            ? `${blockedGroupCount} 项被回放或质量检查拦截`
+            : `${blockedGroupCount} blocked by replay/quality checks`,
+        );
+      }
+      if (tradeoffGroupCount > 0) {
+        statusBits.push(
+          zh
+            ? `${tradeoffGroupCount} 项待权衡或验真未闭环`
+            : `${tradeoffGroupCount} incomplete/tradeoff`,
+        );
+      }
+      bodyText = zh
+        ? `当前暂无通过全部验证的可上线改动（${statusBits.join("，")}）。暂不建议直接上线，请结合下方拦截原因与待测支出池进一步定位。`
+        : `No verified change is ready to ship yet (${statusBits.join(", ")}). Hold rollout and review the blocked root causes and remaining spend pools below.`;
+    } else {
+      bodyText = zh
+        ? `在 ${wDays} 天日志中定位到 <strong>${pendingCount} 项</strong>可优化支出池；建议先用 <code>trimto replay</code>（$0）和 <code>trimto bench</code> 验真后再推进上线。`
+        : `Identified <strong>${pendingCount}</strong> addressable spend pool${pendingCount === 1 ? "" : "s"} across ${wDays}d of traces; verify net savings with <code>trimto replay</code> ($0) and <code>trimto bench</code> before shipping.`;
+    }
+    return `<div class="static-note" style="border-left-color:${accent};margin:0 0 14px;"><strong>${
+      zh ? "诊断结论：" : "Summary:"
+    }</strong> ${bodyText}</div>`;
+  })();
 
   // 1.1 By Feature rows
   const featureRowsHtml = Object.entries(report.byFeature)
@@ -1659,10 +1790,9 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     .join("");
 
   // 2. ONE Unified Optimization & Verification Summary Table (single consistent window + verified vs estimated provenance)
-  const isFull = report.mode === "full";
   const unifiedRowsHtml = [
-    ...allMajor.map((g) => {
-      const bound = byRef.get(g.refNum)!;
+    ...primaryGroups.map((g) => {
+      const bound = primaryByRef.get(g.refNum)!;
       const vLine = buildRowVerificationLine(bound, lang);
       const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
       const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
@@ -1687,6 +1817,9 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         }
         if (eff.basis === "verified_blocked") {
           return `<div class="bad nw"><strong>$0</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
+        }
+        if (eff.basis === "verified_tradeoff") {
+          return `<div class="nw" style="color:#b45309;font-weight:700;">${zh ? "待确认" : "Pending"}</div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
         }
         if (eff.basis === "exact_or_sim" && eff.savingsRangeMicroUsd) {
           return `<div class="sav nw"><strong>${escapeHtml(fmtRangeTuple(eff.savingsRangeMicroUsd))}</strong></div><div class="muted-xs nw">${escapeHtml(eff.basisLabel)}</div>`;
@@ -1776,9 +1909,52 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     return `<div class="ev-list">${itemsHtml}${more}</div>`;
   };
 
-  const dossiersHtml = allMajor
+  const unattributedStaticHtml =
+    unattributedStaticGroups.length > 0
+      ? `<div style="margin-top:16px;">
+    <h3 style="margin-top:0;">${
+      zh
+        ? `未匹配到账单花费的代码静态提醒（${unattributedStaticGroups.length} 项）`
+        : `Unattributed Code-Only Advisories (${unattributedStaticGroups.length} — No Matched Ledger Spend)`
+    }</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>${zh ? "安全等级" : "UX Tier"}</th>
+          <th>${zh ? "代码检出项与建议" : "Static Finding & Action"}</th>
+          <th>${zh ? "涉及模块" : "Scope"}</th>
+          <th>${zh ? "主要代码位置" : "Sample Callsite"}</th>
+          <th class="num">${zh ? "命中处" : "Hits"}</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${unattributedStaticGroups
+          .map((g) => {
+            const firstRef = g.findings.find((f) => f.codeRefs[0])?.codeRefs[0];
+            const locHtml = firstRef
+              ? `<span class="mono-path">${formatFileLocHtml(`${firstRef.file}:${firstRef.line}`)}</span>`
+              : '<span class="muted">—</span>';
+            return `
+        <tr>
+          <td class="nw" style="width:12%;">${uxLevelPillHtml(g.uxLevel, lang)}</td>
+          <td style="width:41%;">
+            <div><strong>${renderInlineHtml(g.title)}</strong></div>
+            <div class="muted-xs" style="margin-top:2px;">${renderInlineHtml(g.actionSummary)}</div>
+          </td>
+          <td class="scope-col" style="width:16%;">${renderScopeItemsHtml(g.features)}</td>
+          <td style="width:24%;">${locHtml}</td>
+          <td class="num nw" style="width:7%;">${groupHitCount(g, false)}</td>
+        </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  </div>`
+      : "";
+
+  const dossiersHtml = primaryGroups
     .map((g, gIdx) => {
-      const bound = byRef.get(g.refNum)!;
+      const bound = primaryByRef.get(g.refNum)!;
       const eff = resolveEffectiveRowEconomics(g, bound, lang, wDays);
       const isVerify = g.verificationGate === "replay_required";
       const spendStr = fmtSpendCompactNum(eff.spendMicroUsd);
@@ -2428,6 +2604,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     </div>
   </section>
 
+  ${executiveTakeawayHtml}
+
   ${report.mode === "full" ? renderCostBarSvg(costBarModel) : staticNoticeHtml}
 
   ${
@@ -2496,7 +2674,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   <h2 class="${report.mode === "full" ? "section-page-break" : ""}">${
     zh ? "2. 全部优化项与验证结论" : "2. Optimization & Verification Summary"
   }</h2>
-  ${renderImpactSvg(allMajor, byRef, wDays, lang)}
+  ${renderImpactSvg(primaryGroups, primaryByRef, wDays, lang)}
 
   ${
     unifiedRowsHtml
@@ -2516,7 +2694,8 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     </thead>
     <tbody>${unifiedRowsHtml}</tbody>
   </table>
-  ${statusLegendHtml}`
+  ${statusLegendHtml}
+  ${unattributedStaticHtml}`
       : ""
   }
 

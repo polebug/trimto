@@ -1066,4 +1066,212 @@ export async function askAboutManual(questions: string[]) {
       rmSync(tmpCfgDir, { recursive: true, force: true });
     }
   });
+
+  it("renders estimated cost buckets for unknown catalog models, excludes TRADEOFF/INCOMPLETE from green savings bar, and separates unattributed static advisories", () => {
+    const unknownCatalogReport: AuditReport = {
+      schemaVersion: "trimto.audit.v2",
+      generatedAt: new Date().toISOString(),
+      projectPath: "/tmp/acme-agents",
+      mode: "full",
+      windowDays: 7,
+      scan: {
+        schemaVersion: "trimto.scan.v1",
+        scannedAt: new Date().toISOString(),
+        projectPath: "/tmp/acme-agents",
+        filesScanned: 10,
+        languageCounts: { ts: 10, js: 0, py: 0 },
+        pythonScannerMode: "skipped",
+        callsites: [],
+        logSources: [],
+        toolHandlersWithUnboundedOutput: [],
+        elapsedMs: 12,
+      },
+      overall: {
+        calls: 1000,
+        traces: 200,
+        errorCalls: 0,
+        tokens: { uncachedInput: 100_000, cacheRead: 2_000_000, cacheWriteShort: 500_000, cacheWriteLong: 0, output: 50_000, reasoning: 0 },
+        costMicroUsd: known(1_000_000_000), // $1,000
+        costBucketsMicroUsd: {
+          uncachedInput: 0,
+          cacheRead: 0,
+          cacheWriteShort: 0,
+          cacheWriteLong: 0,
+          output: 0,
+          longContextSurcharge: 0,
+          tierSurcharge: 0,
+          serverTool: 0,
+          unallocated: 1_000_000_000,
+        },
+        unpricedModels: [],
+      },
+      byFeature: {
+        "agent.chat": {
+          calls: 1000,
+          traces: 200,
+          errorCalls: 0,
+          tokens: { uncachedInput: 100_000, cacheRead: 2_000_000, cacheWriteShort: 500_000, cacheWriteLong: 0, output: 50_000, reasoning: 0 },
+          costMicroUsd: known(1_000_000_000),
+          costBucketsMicroUsd: {
+            uncachedInput: 0,
+            cacheRead: 0,
+            cacheWriteShort: 0,
+            cacheWriteLong: 0,
+            output: 0,
+            longContextSurcharge: 0,
+            tierSurcharge: 0,
+            serverTool: 0,
+            unallocated: 1_000_000_000,
+          },
+          unpricedModels: [],
+        },
+      },
+      byModel: {
+        "claude-sonnet-5-6": {
+          calls: 1000,
+          traces: 200,
+          errorCalls: 0,
+          tokens: { uncachedInput: 100_000, cacheRead: 2_000_000, cacheWriteShort: 500_000, cacheWriteLong: 0, output: 50_000, reasoning: 0 },
+          costMicroUsd: known(1_000_000_000),
+          costBucketsMicroUsd: {
+            uncachedInput: 0,
+            cacheRead: 0,
+            cacheWriteShort: 0,
+            cacheWriteLong: 0,
+            output: 0,
+            longContextSurcharge: 0,
+            tierSurcharge: 0,
+            serverTool: 0,
+            unallocated: 1_000_000_000,
+          },
+          unpricedModels: [],
+        },
+      },
+      outlierRuns: [],
+      findings: [
+        {
+          id: "f-zeroing",
+          ruleId: "L0-14",
+          rootKey: "mid_run_cache_zeroing",
+          uxLevel: "L0",
+          economicEvidence: "S",
+          category: "D1_CACHE",
+          severity: "high",
+          featureKey: "agent.chat",
+          title: "Mid-run cache zeroing",
+          currentSpendMicroUsd: known(50_000_000), // $50
+          addressableSpendMicroUsd: known(50_000_000),
+          estimatedSavings: {
+            microUsdRange: known([25_000_000, 25_000_000]),
+            tokensRange: known([100_000, 100_000]),
+            confidence: "high",
+            requiresBenchVerification: false,
+            formula: "sim",
+          },
+          codeRefs: [],
+          traceEvidenceRefs: [],
+          remediation: { summary: "fix", steps: ["step"] },
+        },
+        {
+          id: "f-static-unattr",
+          ruleId: "L1-21",
+          rootKey: "gemini_static_video_mode",
+          uxLevel: "L1",
+          economicEvidence: "A",
+          category: "D6_CLIFFS_TIERS",
+          severity: "medium",
+          featureKey: "clip-watcher",
+          title: "Gemini static video input without Agentic Video evaluation",
+          currentSpendMicroUsd: unavailable("static_only"),
+          addressableSpendMicroUsd: unavailable("static_only"),
+          estimatedSavings: {
+            microUsdRange: unavailable("static_only"),
+            tokensRange: unavailable("static_only"),
+            confidence: "medium",
+            requiresBenchVerification: true,
+            formula: "static",
+          },
+          codeRefs: [{ file: "src/clip-watcher.ts", line: 33 }],
+          traceEvidenceRefs: [],
+          remediation: { summary: "evaluate agentic video", steps: ["step"] },
+        },
+      ],
+      verifications: [
+        {
+          schemaVersion: "trimto.bench.v2",
+          runId: "bench-inc-1",
+          generatedAt: new Date().toISOString(),
+          projectPath: "/tmp/acme-agents",
+          feature: "agent.chat",
+          targetRootKey: "mid_run_cache_zeroing",
+          budgetUsd: 2,
+          totalSpendMicroUsd: 0,
+          budgetTripped: false,
+          baseline: {
+            name: "base",
+            modelLabel: "command",
+            total: 10,
+            passed: 10,
+            criticalTotal: 10,
+            criticalPassed: 10,
+            passRate: 1,
+            totalTokens: 0,
+            totalCostMicroUsd: unavailable("missing"),
+            costPerPassedMicroUsd: unavailable("missing"),
+            p50Ms: 100,
+            p95Ms: 200,
+            outcomes: [],
+          },
+          candidates: [
+            {
+              name: "cand",
+              modelLabel: "command",
+              total: 10,
+              passed: 10,
+              criticalTotal: 10,
+              criticalPassed: 10,
+              passRate: 1,
+              totalTokens: 0,
+              totalCostMicroUsd: unavailable("missing"),
+              costPerPassedMicroUsd: unavailable("missing"),
+              p50Ms: 100,
+              p95Ms: 200,
+              outcomes: [],
+            },
+          ],
+          verdicts: [
+            {
+              variantName: "cand",
+              verdict: "INCOMPLETE",
+              passDelta: 0,
+              costPerPassedDeltaPct: null,
+              projectedMonthlyBaselineMicroUsd: unavailable("missing"),
+              projectedMonthlyCandidateMicroUsd: unavailable("missing"),
+              projectedMonthlySavingsMicroUsd: unavailable("missing"),
+              reasons: ["Cost telemetry unavailable for baseline or candidate"],
+            },
+          ],
+        },
+      ],
+    };
+
+    const html = renderAuditHtml(unknownCatalogReport, { lang: "en" });
+    assert.ok(
+      html.includes("Estimated Split From Reported Spend &amp; Token Buckets"),
+      "Unknown catalog models with reported spend + token buckets must render estimated split instead of 100% solid gray bar",
+    );
+    assert.equal(html.includes("Unallocated Reported (Unknown Catalog Rate)"), false);
+    assert.ok(html.includes("Cache Write (5m TTL)") && html.includes("Cache Read"));
+    assert.ok(html.includes("No verified change is ready to ship yet"), "Page 1 must render concise executive takeaway");
+    assert.ok(html.includes("Incomplete / Tradeoff"), "INCOMPLETE bench must render as Incomplete / Tradeoff");
+    assert.equal(
+      html.includes("PROVABLE &amp; VERIFIED COST REDUCTIONS"),
+      false,
+      "Must NOT plot an INCOMPLETE/TRADEOFF item as a green provable savings bar",
+    );
+    assert.ok(
+      html.includes("Unattributed Code-Only Advisories (1 — No Matched Ledger Spend)"),
+      "Zero-spend static findings in full trace mode must be separated into compact advisories table",
+    );
+  });
 });
