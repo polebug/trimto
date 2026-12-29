@@ -25,11 +25,39 @@ export interface DetectorContext {
   readonly windowDays: number;
 }
 
+const GENERIC_SCOPE_NAMES = new Set([
+  "result",
+  "response",
+  "res",
+  "completion",
+  "output",
+  "data",
+  "message",
+  "msg",
+  "text",
+  "generate",
+  "stream",
+  "call",
+  "run",
+  "handler",
+  "post",
+  "get",
+  "put",
+  "patch",
+  "anonymous",
+  "anonymous_tool",
+]);
+
 function callsiteLabel(cs: CodeCallsite): string {
   if (cs.functionId) return cs.functionId;
   if (cs.surface) return cs.surface;
-  if (cs.enclosingFunction) return cs.enclosingFunction;
-  return cs.file.replace(/^.*\//, "").replace(/\.[a-z]+$/i, "");
+  if (cs.enclosingFunction && !GENERIC_SCOPE_NAMES.has(cs.enclosingFunction.toLowerCase())) {
+    return cs.enclosingFunction;
+  }
+  const stem = cs.file.replace(/^.*\//, "").replace(/\.[a-z0-9]+$/i, "");
+  if (stem && stem !== "index" && stem !== "route") return stem;
+  const parts = cs.file.replaceAll("\\", "/").split("/").filter(Boolean);
+  return parts.length >= 2 ? parts[parts.length - 2] : stem || cs.file;
 }
 
 /**

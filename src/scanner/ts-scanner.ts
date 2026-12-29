@@ -534,7 +534,16 @@ export function scanTsFile(
       const a = ancestors[i];
       if (ts.isFunctionDeclaration(a) && a.name) return a.name.text;
       if (ts.isMethodDeclaration(a) && ts.isIdentifier(a.name)) return a.name.text;
-      if (ts.isVariableDeclaration(a) && ts.isIdentifier(a.name)) return a.name.text;
+      // Only treat `const fn = () => ...` / `const fn = function() ...` as an enclosing function,
+      // NOT local result bindings like `const response = await generateContent(...)`!
+      if (
+        ts.isVariableDeclaration(a) &&
+        ts.isIdentifier(a.name) &&
+        a.initializer &&
+        (ts.isArrowFunction(a.initializer) || ts.isFunctionExpression(a.initializer))
+      ) {
+        return a.name.text;
+      }
     }
     return undefined;
   };
@@ -940,6 +949,7 @@ export function scanTsFile(
         // Telemetry & functionId extraction (respects `isEnabled: false`!)
         const telExpr = getProp(opts, ["telemetry", "experimental_telemetry"], resolveExpr);
         let hasTelemetry = false;
+        let telemetryExplicitlyDisabled = false;
         let functionId: string | undefined;
         let telemetryStripsMetadata = false;
 
@@ -947,6 +957,7 @@ export function scanTsFile(
           const resolvedTel = resolveExpr(telExpr);
           if (resolvedTel && ts.isObjectLiteralExpression(resolvedTel)) {
             const isEnabledVal = literalBoolean(getProp(resolvedTel, ["isEnabled"], resolveExpr));
+            if (isEnabledVal === false) telemetryExplicitlyDisabled = true;
             hasTelemetry = isEnabledVal !== false;
             functionId = resolveString(getProp(resolvedTel, ["functionId"], resolveExpr));
             const recIn = literalBoolean(getProp(resolvedTel, ["recordInputs"], resolveExpr));
@@ -979,11 +990,15 @@ export function scanTsFile(
             }
           }
         }
-        if (!hasTelemetry && opts) {
+        if (!hasTelemetry && !telemetryExplicitlyDisabled && opts) {
           const po = getProp(opts, ["providerOptions"], resolveExpr);
           if (po && /\w*[Uu]sage\w*Options/.test(po.getText(sf))) {
             hasTelemetry = true;
           }
+        }
+        // Gateway/router model wrappers carrying an explicit surface attribution tag (e.g. gatewayModel(m, 'creative_brief'))
+        if (!hasTelemetry && !telemetryExplicitlyDisabled && modelInfo.surface) {
+          hasTelemetry = true;
         }
 
         // Cache control detection (AST-based — finds cache_control / cacheControl / prompt_cache_retention / cachedContent)

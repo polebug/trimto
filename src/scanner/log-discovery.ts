@@ -60,6 +60,29 @@ function dedupeEntrypoints(items: LogQueryEntrypoint[], max = 4): LogQueryEntryp
   return out;
 }
 
+const CLIENT_PUBLIC_ENV_RE = /^(?:NEXT_PUBLIC|VITE|REACT_APP|NUXT_PUBLIC|EXPO_PUBLIC)_/i;
+const NON_CONN_DB_ENV_RE = /(?:_ANON_KEY|_API_KEY|_SERVICE_ROLE_KEY|_PUBLISHABLE_KEY|_SECRET|_JWT_SECRET|_PASSWORD|_USER|_PORT|_SCHEMA|_TOKEN)$/i;
+
+function isServerDbConnEnvVar(name: string): boolean {
+  if (CLIENT_PUBLIC_ENV_RE.test(name)) return false;
+  if (NON_CONN_DB_ENV_RE.test(name)) return false;
+  return DB_ENV_RE.test(name);
+}
+
+function extractDbConnEnvVarNames(text: string): string[] {
+  return extractEnvVarNames(text, DB_ENV_RE).filter(isServerDbConnEnvVar);
+}
+
+function pickPreferredDbEnvVar(vars: string[]): string | undefined {
+  return (
+    vars.find((v) => /^(?:DIRECT_URL|DATABASE_DIRECT_URL|DATABASE_URL|POSTGRES_URL|SUPABASE_DB_URL)$/i.test(v)) ??
+    vars.find((v) => /DIRECT/i.test(v) && /URL|URI/i.test(v)) ??
+    vars.find((v) => /(?:DATABASE|POSTGRES|PG|DB).*(?:URL|URI)/i.test(v)) ??
+    vars.find((v) => /URL|URI/i.test(v)) ??
+    vars[0]
+  );
+}
+
 const DB_ENV_RE = /(?:DATABASE|DB|POSTGRES|PG|SUPABASE|CLICKHOUSE|MYSQL|DIRECT)_?(?:URL|URI|HOST|CONN|POOL)?/i;
 const LANGFUSE_ENV_RE = /^LANGFUSE_/i;
 const POSTHOG_ENV_RE = /^POSTHOG_/i;
@@ -96,10 +119,10 @@ export function discoverLogSources(
     }
 
     if (/\.env\.(?:example|sample|template)$/i.test(mf.relPath)) {
-      const dbVars = extractEnvVarNames(text, DB_ENV_RE);
+      const dbVars = extractDbConnEnvVarNames(text);
       if (dbVars.length > 0) {
         if (!preferredDbEnvVar) {
-          preferredDbEnvVar = dbVars.find((v) => /DIRECT|URL|URI/i.test(v)) ?? dbVars[0];
+          preferredDbEnvVar = pickPreferredDbEnvVar(dbVars);
         }
         dbEntrypoints.push({
           kind: "env_template",
@@ -177,9 +200,9 @@ export function discoverLogSources(
     const dbClientRe =
       /\b(?:drizzle\s*\(|new\s+PrismaClient\s*\(|new\s+Pool\s*\(|postgres\s*\(|createClient\s*\(|create_engine\s*\(|psycopg2?\.connect\s*\(|createClickHouseClient\s*\()/;
     if (dbClientRe.test(text) && /(?:DATABASE|DB|POSTGRES|SUPABASE|CLICKHOUSE|PRISMA|drizzle|postgres|sqlalchemy|psycopg)/i.test(text)) {
-      const envVars = extractEnvVarNames(text, DB_ENV_RE);
+      const envVars = extractDbConnEnvVarNames(text);
       if (!preferredDbEnvVar && envVars.length > 0) {
-        preferredDbEnvVar = envVars.find((v) => /DIRECT|URL|URI/i.test(v)) ?? envVars[0];
+        preferredDbEnvVar = pickPreferredDbEnvVar(envVars);
       }
       dbEntrypoints.push({
         kind: "db_client",

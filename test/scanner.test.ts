@@ -238,4 +238,71 @@ def raw_api(payload):
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("ignores local result/response variable bindings as enclosing functions, detects gateway surface telemetry, and filters NEXT_PUBLIC DB URLs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "trimto-scan-scope-env-"));
+    try {
+      writeFileSync(
+        join(dir, ".env.example"),
+        `NEXT_PUBLIC_SUPABASE_URL=https://example.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=anon_key
+DATABASE_URL=postgres://user:pass@localhost:5432/app
+`,
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "clip-watcher.ts"),
+        `import { GoogleGenAI } from "@google/genai";
+const ai = new GoogleGenAI({});
+export async function watchClip(uri: string) {
+  const response = await ai.models.generateContent({
+    model: "gemini-2.5-flash",
+    contents: [uri],
+  });
+  return response.text;
+}
+`,
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "brief.ts"),
+        `import { generateText } from "ai";
+const gatewayModel = (id: string, surface: string) => ({ id, surface });
+export async function generateBrief(prompt: string) {
+  const result = await generateText({
+    model: gatewayModel("anthropic/claude-sonnet-4-6", "creative_brief"),
+    prompt,
+  });
+  return result.text;
+}
+`,
+        "utf8",
+      );
+      writeFileSync(
+        join(dir, "usage-table.ts"),
+        `export const aiUsageEvents = pgTable("ai_usage_events", {
+  occurredAt: timestamp("occurred_at"),
+  modelId: text("model_id"),
+  inputTokens: integer("input_tokens"),
+  outputTokens: integer("output_tokens"),
+  costUsd: numeric("cost_usd"),
+});
+`,
+        "utf8",
+      );
+      const res = scanRepository(dir);
+      const clip = res.callsites.find((c) => c.file === "clip-watcher.ts")!;
+      assert.equal(clip.enclosingFunction, "watchClip", "Must resolve enclosing function instead of local `response` binding");
+      const brief = res.callsites.find((c) => c.file === "brief.ts")!;
+      assert.equal(brief.enclosingFunction, "generateBrief");
+      assert.equal(brief.surface, "creative_brief");
+      assert.equal(brief.hasTelemetry, true, "Gateway model wrapper with explicit surface attribution must not be flagged missing telemetry");
+
+      const dbSource = res.logSources.find((l) => l.kind === "database_table")!;
+      assert.ok(dbSource.exportRecipe.includes("$DATABASE_URL"));
+      assert.equal(dbSource.exportRecipe.includes("NEXT_PUBLIC_SUPABASE_URL"), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
