@@ -186,10 +186,158 @@ interface CostBucketRow {
   color: string;
 }
 
-function buildCostBuckets(overall: BucketBreakdown, lang: ReportLang): CostBucketRow[] {
+interface CostBarModel {
+  readonly title: string;
+  readonly buckets: CostBucketRow[];
+}
+
+function familyRelativeWeights(modelName: string): {
+  uncachedInput: number;
+  cacheRead: number;
+  cacheWriteShort: number;
+  cacheWriteLong: number;
+  output: number;
+} {
+  const m = modelName.toLowerCase();
+  if (m.includes("claude") || m.includes("anthropic")) {
+    return { uncachedInput: 1, cacheRead: 0.1, cacheWriteShort: 1.25, cacheWriteLong: 2.0, output: 5.0 };
+  }
+  if (m.includes("gpt") || m.includes("openai") || /\bo[134]\b/.test(m)) {
+    return { uncachedInput: 1, cacheRead: 0.1, cacheWriteShort: 1.0, cacheWriteLong: 1.0, output: 4.0 };
+  }
+  if (m.includes("gemini") || m.includes("google")) {
+    return { uncachedInput: 1, cacheRead: 0.1, cacheWriteShort: 1.0, cacheWriteLong: 1.0, output: 4.0 };
+  }
+  return { uncachedInput: 1, cacheRead: 0.1, cacheWriteShort: 1.25, cacheWriteLong: 2.0, output: 4.0 };
+}
+
+function buildCostBarModel(
+  overall: BucketBreakdown,
+  byModel: Record<string, BucketBreakdown>,
+  byFeature: Record<string, BucketBreakdown>,
+  lang: ReportLang,
+): CostBarModel {
   const zh = lang === "zh";
   const total = overall.costMicroUsd.kind === "known" ? overall.costMicroUsd.value : 0;
   const cb = overall.costBucketsMicroUsd;
+  const unalloc = cb.unallocated ?? 0;
+
+  // When >=50% of reported spend came from custom/newer models absent from the static price catalog,
+  // avoid rendering a useless 100% solid-gray bar: estimate bucket split proportionally from each
+  // model's actual token buckets × provider-family weights, anchored strictly to reported spend.
+  if (total > 0 && unalloc >= total * 0.5) {
+    let estUncached = 0;
+    let estCacheRead = 0;
+    let estCwShort = 0;
+    let estCwLong = 0;
+    let estOutput = 0;
+    let estCliff = 0;
+    let estTier = 0;
+    let estTool = 0;
+    let estimatedTotal = 0;
+
+    const modelEntries = Object.entries(byModel);
+    const sources: Array<[string, BucketBreakdown]> =
+      modelEntries.length > 0 ? modelEntries : [["generic", overall]];
+
+    for (const [mName, b] of sources) {
+      if (b.costMicroUsd.kind !== "known" || b.costMicroUsd.value <= 0) continue;
+      const mCost = b.costMicroUsd.value;
+      const mCb = b.costBucketsMicroUsd;
+      const mUnalloc = mCb.unallocated ?? 0;
+      if (mUnalloc < mCost * 0.5) {
+        estUncached += mCb.uncachedInput;
+        estCacheRead += mCb.cacheRead;
+        estCwShort += mCb.cacheWriteShort;
+        estCwLong += mCb.cacheWriteLong;
+        estOutput += mCb.output;
+        estCliff += mCb.longContextSurcharge;
+        estTier += mCb.tierSurcharge;
+        estTool += mCb.serverTool;
+        estimatedTotal += mCost - mUnalloc;
+        continue;
+      }
+      const w = familyRelativeWeights(mName);
+      const t = b.tokens;
+      const wIn = Math.max(0, t.uncachedInput) * w.uncachedInput;
+      const wCr = Math.max(0, t.cacheRead) * w.cacheRead;
+      const wCwS = Math.max(0, t.cacheWriteShort) * w.cacheWriteShort;
+      const wCwL = Math.max(0, t.cacheWriteLong) * w.cacheWriteLong;
+      const wOut = Math.max(0, t.output) * w.output;
+      const wSum = wIn + wCr + wCwS + wCwL + wOut;
+      if (wSum > 0) {
+        estUncached += Math.round((mCost * wIn) / wSum);
+        estCacheRead += Math.round((mCost * wCr) / wSum);
+        estCwShort += Math.round((mCost * wCwS) / wSum);
+        estCwLong += Math.round((mCost * wCwL) / wSum);
+        estOutput += Math.round((mCost * wOut) / wSum);
+        estimatedTotal += mCost;
+      }
+    }
+
+    if (estimatedTotal >= total * 0.5) {
+      const estRows = [
+        { label: zh ? "缓存读取 (Cache Read)" : "Cache Read", microUsd: estCacheRead, color: "#2563eb" },
+        { label: zh ? "未命中输入 (Uncached Input)" : "Uncached Input", microUsd: estUncached, color: "#0891b2" },
+        { label: zh ? "输出与思考 (Output)" : "Output & Reasoning", microUsd: estOutput, color: "#7c3aed" },
+        { label: zh ? "缓存写入 1h TTL" : "Cache Write (1h TTL)", microUsd: estCwLong, color: "#d97706" },
+        { label: zh ? "缓存写入 5m TTL" : "Cache Write (5m TTL)", microUsd: estCwShort, color: "#eab308" },
+        { label: zh ? "长上下文附加费" : "Long-Context Cliff", microUsd: estCliff, color: "#dc2626" },
+        { label: zh ? "优先通道附加费" : "Priority Tier", microUsd: estTier, color: "#db2777" },
+        { label: zh ? "服务端工具费" : "Server Tools", microUsd: estTool, color: "#059669" },
+      ]
+        .filter((b) => b.microUsd > 0)
+        .sort((a, b) => b.microUsd - a.microUsd)
+        .map((b) => ({ ...b, pct: total > 0 ? (b.microUsd / total) * 100 : 0 }));
+
+      if (estRows.length > 0) {
+        return {
+          title: zh
+            ? "费用构成（按厂商权重由实报账单估算分桶）"
+            : "Cost Composition (Estimated Split From Reported Spend & Token Buckets)",
+          buckets: estRows,
+        };
+      }
+    }
+
+    // Fallback when token buckets are also unavailable: show spend split by feature instead of solid gray
+    const featPalette = ["#059669", "#2563eb", "#7c3aed", "#d97706", "#64748b"];
+    const sortedFeats = Object.entries(byFeature)
+      .filter(([, b]) => b.costMicroUsd.kind === "known" && b.costMicroUsd.value > 0)
+      .sort((a, b) => {
+        const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : 0;
+        const cbVal = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : 0;
+        return cbVal - ca;
+      });
+    if (sortedFeats.length > 0) {
+      const top = sortedFeats.slice(0, 4);
+      const restMicro = sortedFeats
+        .slice(4)
+        .reduce((s, [, b]) => s + (b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0), 0);
+      const featRows: CostBucketRow[] = top.map(([name, b], idx) => {
+        const val = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+        return {
+          label: name,
+          microUsd: val,
+          pct: total > 0 ? (val / total) * 100 : 0,
+          color: featPalette[idx % featPalette.length],
+        };
+      });
+      if (restMicro > 0) {
+        featRows.push({
+          label: zh ? "其他模块" : "Other",
+          microUsd: restMicro,
+          pct: total > 0 ? (restMicro / total) * 100 : 0,
+          color: "#94a3b8",
+        });
+      }
+      return {
+        title: zh ? "费用分布（按业务模块）" : "Spend Distribution by Feature",
+        buckets: featRows,
+      };
+    }
+  }
+
   const raw = [
     { label: zh ? "缓存读取 (Cache Read)" : "Cache Read", microUsd: cb.cacheRead, color: "#2563eb" },
     { label: zh ? "未命中输入 (Uncached Input)" : "Uncached Input", microUsd: cb.uncachedInput, color: "#0891b2" },
@@ -199,12 +347,15 @@ function buildCostBuckets(overall: BucketBreakdown, lang: ReportLang): CostBucke
     { label: zh ? "长上下文附加费" : "Long-Context Cliff", microUsd: cb.longContextSurcharge, color: "#dc2626" },
     { label: zh ? "优先通道附加费" : "Priority Tier", microUsd: cb.tierSurcharge, color: "#db2777" },
     { label: zh ? "服务端工具费" : "Server Tools", microUsd: cb.serverTool, color: "#059669" },
-    { label: zh ? "未分桶账单（未知模型单价）" : "Unallocated Reported (Unknown Catalog Rate)", microUsd: cb.unallocated ?? 0, color: "#71717a" },
+    { label: zh ? "未分桶账单（未知模型单价）" : "Unallocated Reported (Unknown Catalog Rate)", microUsd: unalloc, color: "#71717a" },
   ];
-  return raw
-    .filter((b) => b.microUsd > 0)
-    .sort((a, b) => b.microUsd - a.microUsd)
-    .map((b) => ({ ...b, pct: total > 0 ? (b.microUsd / total) * 100 : 0 }));
+  return {
+    title: zh ? "费用构成" : "Cost Composition",
+    buckets: raw
+      .filter((b) => b.microUsd > 0)
+      .sort((a, b) => b.microUsd - a.microUsd)
+      .map((b) => ({ ...b, pct: total > 0 ? (b.microUsd / total) * 100 : 0 })),
+  };
 }
 
 function scopePreview(features: string[]): string {
@@ -900,7 +1051,8 @@ export function renderAuditMarkdown(report: AuditReport, opts: RenderAuditOption
 // 2. Swiss Editorial Vector HTML/PDF Renderer (EN & ZH)
 // ═════════════════════════════════════════════════════════════════════════════
 
-function renderCostBarSvg(buckets: CostBucketRow[], lang: ReportLang): string {
+function renderCostBarSvg(model: CostBarModel): string {
+  const { buckets, title } = model;
   if (buckets.length === 0) return "";
   const W = 760;
   const H = 20;
@@ -923,8 +1075,8 @@ function renderCostBarSvg(buckets: CostBucketRow[], lang: ReportLang): string {
 
   return `
   <div class="chart-block">
-    <div class="chart-title">${lang === "zh" ? "费用构成" : "Cost Composition"}</div>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="stacked-svg" role="img" aria-label="Cost composition">
+    <div class="chart-title">${escapeHtml(title)}</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="stacked-svg" role="img" aria-label="${escapeHtml(title)}">
       <rect x="0" y="0" width="${W}" height="${H}" fill="#e4e4e7" />
       ${rects}
     </svg>
@@ -1428,7 +1580,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
   const totalCost = report.overall.costMicroUsd.kind === "known" ? report.overall.costMicroUsd.value : 0;
   const hasUnpriced = report.overall.unpricedModels.length > 0;
   const dailyAvg = totalCost > 0 && wDays > 0 ? formatUsd(Math.round(totalCost / wDays)) : "—";
-  const buckets = buildCostBuckets(report.overall, lang);
+  const costBarModel = buildCostBarModel(report.overall, report.byModel, report.byFeature, lang);
   const { allMajor, minorDirect } = groupFindingsByRootCause(report.findings, totalCost, lang);
   const verifications = report.verifications ?? [];
   const replays = report.replays ?? [];
@@ -2276,7 +2428,7 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     </div>
   </section>
 
-  ${report.mode === "full" ? renderCostBarSvg(buckets, lang) : staticNoticeHtml}
+  ${report.mode === "full" ? renderCostBarSvg(costBarModel) : staticNoticeHtml}
 
   ${
     (report.ledgerHealth?.issues.length ?? 0) > 0
