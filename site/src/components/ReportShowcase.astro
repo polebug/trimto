@@ -127,25 +127,39 @@ const tierBadgeClass = (tier: "L0" | "L1" | "L2") =>
 
       <!-- Verified Bar Summary -->
       <div class="border-b border-[var(--border)] px-4 py-4 sm:px-5">
-        <div class="mb-3 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
-          Verified cost reductions — Current 14d spend vs. after fix
+        <div class="mb-2 flex items-center justify-between gap-2 font-mono text-[11px] font-semibold uppercase text-[var(--fg-subtle)]">
+          <span>Verified cost reductions — Current 14d spend vs. after fix</span>
+          <span class="hidden text-[10.5px] font-normal normal-case md:inline">Scale: $0 – $6k / 14d</span>
         </div>
-        <div class="space-y-3">
+
+        <div class="hidden border-b border-[var(--border)] pb-2 font-mono text-[10.5px] font-medium uppercase text-[var(--fg-subtle)] md:grid md:grid-cols-[minmax(200px,1.25fr)_minmax(140px,1fr)_130px_216px] md:gap-x-5">
+          <span>Finding</span>
+          <span>14d vs. After</span>
+          <span class="text-right">Before / After</span>
+          <span class="text-right">Verified Savings</span>
+        </div>
+
+        <div class="divide-y divide-[var(--border)]/60">
           {REPORT_ROWS.filter((r) => r.afterLow !== undefined).map((row) => {
             const currentPct = Math.round((row.spend14d / REPORT_MAX_SPEND) * 100);
             const afterLowPct = Math.max(1.5, Math.round(((row.afterLow ?? 0) / REPORT_MAX_SPEND) * 100));
             const afterHighPct = Math.max(afterLowPct, Math.round(((row.afterHigh ?? 0) / REPORT_MAX_SPEND) * 100));
             return (
-              <div data-bar-row data-tier={row.tier} class="grid items-center gap-2 sm:grid-cols-12 sm:gap-4">
-                <div class="flex min-w-0 items-center gap-2 sm:col-span-4">
+              <div
+                data-bar-row
+                data-tier={row.tier}
+                class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 py-3 md:grid-cols-[minmax(200px,1.25fr)_minmax(140px,1fr)_130px_216px] md:gap-x-5"
+              >
+                <div class="col-span-2 flex min-w-0 items-center gap-2 md:col-span-1">
                   <span class="font-mono text-[12px] font-medium text-[var(--fg-subtle)] tabular-nums">{row.ref}</span>
                   <span class={`inline-flex shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${tierBadgeClass(row.tier)}`}>
                     {row.tier}
                   </span>
-                  <span class="truncate text-[12px] font-medium text-[var(--fg)]">{row.title}</span>
+                  <span class="truncate text-[12.5px] font-medium text-[var(--fg)]">{row.title}</span>
                 </div>
-                <div class="sm:col-span-3">
-                  <div class="space-y-1">
+
+                <div class="col-span-2 md:col-span-1">
+                  <div class="space-y-1.5">
                     <div class="h-2.5 w-full overflow-hidden rounded-[2px] bg-[var(--surface-muted)]">
                       <div class="h-full rounded-[2px] bg-[var(--bar-track)]" style={`width: ${currentPct}%`}></div>
                     </div>
@@ -155,23 +169,24 @@ const tierBadgeClass = (tier: "L0" | "L1" | "L2") =>
                     </div>
                   </div>
                 </div>
-                <div class="flex items-center justify-between gap-4 text-[12px] tabular-nums sm:col-span-5 sm:justify-end">
-                  <div class="whitespace-nowrap font-mono text-[var(--fg-muted)] sm:text-right">
-                    <span class="block text-[var(--fg-subtle)]">{row.spendLabel}</span>
-                    <span class="block font-semibold text-[var(--fg)]">{row.afterLabel}</span>
-                  </div>
-                  <div class="min-w-[144px] whitespace-nowrap text-right font-mono">
-                    <span class="block font-semibold text-[var(--ok)]">{row.savingsLabel}</span>
-                    <span class="block text-[11px] text-[var(--fg-subtle)]">
-                      {row.pctText} · {row.basisLabel}
-                    </span>
-                  </div>
+
+                <div class="whitespace-nowrap font-mono text-[12px] leading-[1.45] tabular-nums md:text-right">
+                  <span class="block text-[var(--fg-subtle)]">{row.spendLabel}</span>
+                  <span class="block font-semibold text-[var(--fg)]">{row.afterLabel}</span>
+                </div>
+
+                <div class="min-w-0 text-right font-mono leading-[1.45] tabular-nums md:whitespace-nowrap">
+                  <span class="block text-[12px] font-semibold text-[var(--ok)]">{row.savingsLabel}</span>
+                  <span class="block text-[10.5px] text-[var(--fg-subtle)] sm:text-[11px]">
+                    {row.pctText} · {row.basisLabel}
+                  </span>
                 </div>
               </div>
             );
           })}
         </div>
-        <p class="mt-3 font-mono text-[11px] text-[var(--fg-subtle)]">
+
+        <p class="mt-2.5 font-mono text-[11px] text-[var(--fg-subtle)]">
           4 unverified spend pools stay excluded from the chart until replay or bench verification completes.
         </p>
       </div>
