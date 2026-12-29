@@ -7,8 +7,9 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "dev": "astro dev",
-    "build": "astro build",
+    "sync:meta": "node -e \"import('node:fs').then(fs=>{if(fs.existsSync('../package.json')){const v=JSON.parse(fs.readFileSync('../package.json','utf8')).version;fs.writeFileSync('src/data/meta.json',JSON.stringify({version:v},null,2)+'\\n')}})\"",
+    "dev": "npm run sync:meta && astro dev",
+    "build": "npm run sync:meta && astro build",
     "preview": "astro preview",
     "check": "astro check"
   },
