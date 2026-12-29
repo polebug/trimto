@@ -1731,51 +1731,148 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
     }</strong> ${bodyText}</div>`;
   })();
 
-  // 1.1 By Feature rows
-  const featureRowsHtml = Object.entries(report.byFeature)
-    .sort((a, b) => {
-      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
-      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
-      return cb - ca;
-    })
-    .slice(0, 15)
-    .map(([fKey, b]) => {
+  // 1.1 By Feature rows — roll up tiny (<0.2% & <$1) long-tail rows when >8 features exist
+  // so Section 1 stays cleanly on Page 1 without spilling 1 orphan row onto Page 2.
+  const sortedFeatures = Object.entries(report.byFeature).sort((a, b) => {
+    const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+    const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+    if (cb !== ca) return cb - ca;
+    return b[1].calls - a[1].calls;
+  });
+  let visibleFeatures = sortedFeatures;
+  let tailFeatures: Array<[string, BucketBreakdown]> = [];
+  if (sortedFeatures.length > 8) {
+    const significant = sortedFeatures.filter(([, b]) => {
       const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
       const share = totalCost > 0 ? (c / totalCost) * 100 : 0;
-      const outStr =
-        b.tokens.reasoning > 0
-          ? `${fmtTok(b.tokens.output)} <span class="muted">(${fmtTok(b.tokens.reasoning)} rsn)</span>`
-          : fmtTok(b.tokens.output);
-      return `
-      <tr>
-        <td class="nw"><code class="nw">${escapeHtml(fKey)}</code></td>
+      return share >= 0.2 || c >= 1_000_000;
+    });
+    const keepCount = Math.max(4, Math.min(8, significant.length));
+    if (sortedFeatures.length - keepCount >= 2) {
+      visibleFeatures = sortedFeatures.slice(0, keepCount);
+      tailFeatures = sortedFeatures.slice(keepCount);
+    } else {
+      visibleFeatures = sortedFeatures.slice(0, 10);
+      tailFeatures = sortedFeatures.slice(10);
+    }
+  }
+  const renderFeatureRow = (fKey: string, b: BucketBreakdown, isMuted = false) => {
+    const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+    const share = totalCost > 0 ? (c / totalCost) * 100 : 0;
+    const outStr =
+      b.tokens.reasoning > 0
+        ? `${fmtTok(b.tokens.output)} <span class="muted">(${fmtTok(b.tokens.reasoning)} rsn)</span>`
+        : fmtTok(b.tokens.output);
+    const labelHtml = isMuted
+      ? `<span class="muted">${escapeHtml(fKey)}</span>`
+      : `<code class="nw">${escapeHtml(fKey)}</code>`;
+    return `
+      <tr${isMuted ? ' class="row-muted"' : ""}>
+        <td class="nw">${labelHtml}</td>
         <td class="num">${b.calls.toLocaleString("en-US")}</td>
         <td class="num">${b.traces.toLocaleString("en-US")}</td>
         <td class="num">${cacheHitPct(b.tokens)}</td>
         <td class="num">${fmtTok(b.tokens.uncachedInput)}</td>
         <td class="num">${fmtTok(b.tokens.cacheRead)}</td>
         <td class="num">${outStr}</td>
-        <td class="num"><strong>${escapeHtml(fmtSpendVal(b.costMicroUsd, b.unpricedModels.length > 0))}</strong></td>
+        <td class="num">${isMuted ? escapeHtml(fmtSpendVal(b.costMicroUsd, b.unpricedModels.length > 0)) : `<strong>${escapeHtml(fmtSpendVal(b.costMicroUsd, b.unpricedModels.length > 0))}</strong>`}</td>
         <td class="num"><div class="share-cell"><span class="mini-bar"><span style="width:${share.toFixed(1)}%"></span></span><span>${share.toFixed(1)}%</span></div></td>
       </tr>`;
-    })
-    .join("");
+  };
+  const rollupBreakdown = (entries: Array<[string, BucketBreakdown]>): BucketBreakdown => {
+    let calls = 0;
+    let traces = 0;
+    let errorCalls = 0;
+    let knownCost = 0;
+    let anyKnown = false;
+    const unpricedSet = new Set<string>();
+    const tokens = { uncachedInput: 0, cacheRead: 0, cacheWriteShort: 0, cacheWriteLong: 0, output: 0, reasoning: 0 };
+    const buckets = {
+      uncachedInput: 0,
+      cacheRead: 0,
+      cacheWriteShort: 0,
+      cacheWriteLong: 0,
+      output: 0,
+      longContextSurcharge: 0,
+      tierSurcharge: 0,
+      serverTool: 0,
+      unallocated: 0,
+    };
+    for (const [, b] of entries) {
+      calls += b.calls;
+      traces += b.traces;
+      errorCalls += b.errorCalls;
+      if (b.costMicroUsd.kind === "known") {
+        knownCost += b.costMicroUsd.value;
+        anyKnown = true;
+      }
+      for (const um of b.unpricedModels) unpricedSet.add(um);
+      tokens.uncachedInput += b.tokens.uncachedInput;
+      tokens.cacheRead += b.tokens.cacheRead;
+      tokens.cacheWriteShort += b.tokens.cacheWriteShort;
+      tokens.cacheWriteLong += b.tokens.cacheWriteLong;
+      tokens.output += b.tokens.output;
+      tokens.reasoning += b.tokens.reasoning;
+      buckets.uncachedInput += b.costBucketsMicroUsd.uncachedInput;
+      buckets.cacheRead += b.costBucketsMicroUsd.cacheRead;
+      buckets.cacheWriteShort += b.costBucketsMicroUsd.cacheWriteShort;
+      buckets.cacheWriteLong += b.costBucketsMicroUsd.cacheWriteLong;
+      buckets.output += b.costBucketsMicroUsd.output;
+      buckets.longContextSurcharge += b.costBucketsMicroUsd.longContextSurcharge;
+      buckets.tierSurcharge += b.costBucketsMicroUsd.tierSurcharge;
+      buckets.serverTool += b.costBucketsMicroUsd.serverTool;
+      buckets.unallocated += b.costBucketsMicroUsd.unallocated ?? 0;
+    }
+    return {
+      calls,
+      traces,
+      errorCalls,
+      tokens,
+      costMicroUsd: anyKnown ? { kind: "known", value: knownCost } : { kind: "unavailable", reason: "unpriced" },
+      costBucketsMicroUsd: buckets,
+      unpricedModels: Array.from(unpricedSet),
+    };
+  };
+  const featureRowsHtml = [
+    ...visibleFeatures.map(([fKey, b]) => renderFeatureRow(fKey, b, false)),
+    ...(tailFeatures.length > 0
+      ? [
+          renderFeatureRow(
+            zh ? `其他（${tailFeatures.length} 个低占比模块）` : `Other (${tailFeatures.length} low-spend features)`,
+            rollupBreakdown(tailFeatures),
+            true,
+          ),
+        ]
+      : []),
+  ].join("");
 
-  // 1.2 By Model rows
-  const modelRowsHtml = Object.entries(report.byModel)
-    .sort((a, b) => {
-      const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
-      const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
-      return cb - ca;
-    })
-    .map(([mName, b]) => {
-      const unpriced = b.costMicroUsd.kind === "unavailable";
-      const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
-      const share = !unpriced && totalCost > 0 ? `${((c / totalCost) * 100).toFixed(1)}%` : "—";
-      const cw = b.tokens.cacheWriteShort + b.tokens.cacheWriteLong;
-      return `
-      <tr>
-        <td><code class="nw">${escapeHtml(mName)}</code>${unpriced ? ' <span class="pill pill-med">UNPRICED</span>' : ""}</td>
+  // 1.2 By Model rows (roll up tiny long-tail models when >7 exist)
+  const sortedModels = Object.entries(report.byModel).sort((a, b) => {
+    const ca = a[1].costMicroUsd.kind === "known" ? a[1].costMicroUsd.value : -1;
+    const cb = b[1].costMicroUsd.kind === "known" ? b[1].costMicroUsd.value : -1;
+    if (cb !== ca) return cb - ca;
+    return b[1].calls - a[1].calls;
+  });
+  let visibleModels = sortedModels;
+  let tailModels: Array<[string, BucketBreakdown]> = [];
+  if (sortedModels.length > 7) {
+    const keepCount = Math.min(7, sortedModels.length);
+    if (sortedModels.length - keepCount >= 2) {
+      visibleModels = sortedModels.slice(0, keepCount);
+      tailModels = sortedModels.slice(keepCount);
+    }
+  }
+  const renderModelRow = (mName: string, b: BucketBreakdown, isMuted = false) => {
+    const unpriced = b.costMicroUsd.kind === "unavailable";
+    const c = b.costMicroUsd.kind === "known" ? b.costMicroUsd.value : 0;
+    const share = !unpriced && totalCost > 0 ? `${((c / totalCost) * 100).toFixed(1)}%` : "—";
+    const cw = b.tokens.cacheWriteShort + b.tokens.cacheWriteLong;
+    const nameHtml = isMuted
+      ? `<span class="muted">${escapeHtml(mName)}</span>`
+      : `<code class="nw">${escapeHtml(mName)}</code>${unpriced ? ' <span class="pill pill-med">UNPRICED</span>' : ""}`;
+    return `
+      <tr${isMuted ? ' class="row-muted"' : ""}>
+        <td>${nameHtml}</td>
         <td class="num">${b.calls.toLocaleString("en-US")}</td>
         <td class="num">${fmtTok(totalTokensOf(b.tokens))}</td>
         <td class="num">${cacheHitPct(b.tokens)}</td>
@@ -1783,11 +1880,22 @@ export function renderAuditHtml(report: AuditReport, opts: RenderAuditOptions = 
         <td class="num">${fmtTok(b.tokens.cacheRead)}</td>
         <td class="num">${fmtTok(cw)}</td>
         <td class="num">${fmtTok(b.tokens.output)}</td>
-        <td class="num">${unpriced ? '<span class="muted">unpriced</span>' : `<strong>${escapeHtml(fmtSpendVal(b.costMicroUsd))}</strong>`}</td>
+        <td class="num">${unpriced ? '<span class="muted">unpriced</span>' : isMuted ? escapeHtml(fmtSpendVal(b.costMicroUsd)) : `<strong>${escapeHtml(fmtSpendVal(b.costMicroUsd))}</strong>`}</td>
         <td class="num">${share}</td>
       </tr>`;
-    })
-    .join("");
+  };
+  const modelRowsHtml = [
+    ...visibleModels.map(([mName, b]) => renderModelRow(mName, b, false)),
+    ...(tailModels.length > 0
+      ? [
+          renderModelRow(
+            zh ? `其他（${tailModels.length} 个低占比模型）` : `Other (${tailModels.length} low-spend models)`,
+            rollupBreakdown(tailModels),
+            true,
+          ),
+        ]
+      : []),
+  ].join("");
 
   // 2. ONE Unified Optimization & Verification Summary Table (single consistent window + verified vs estimated provenance)
   const unifiedRowsHtml = [

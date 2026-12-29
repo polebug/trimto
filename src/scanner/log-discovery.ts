@@ -61,7 +61,7 @@ function dedupeEntrypoints(items: LogQueryEntrypoint[], max = 4): LogQueryEntryp
 }
 
 const CLIENT_PUBLIC_ENV_RE = /^(?:NEXT_PUBLIC|VITE|REACT_APP|NUXT_PUBLIC|EXPO_PUBLIC)_/i;
-const NON_CONN_DB_ENV_RE = /(?:_ANON_KEY|_API_KEY|_SERVICE_ROLE_KEY|_PUBLISHABLE_KEY|_SECRET|_JWT_SECRET|_PASSWORD|_USER|_PORT|_SCHEMA|_TOKEN)$/i;
+const NON_CONN_DB_ENV_RE = /(?:_ANON_KEY|_API_KEY|_SERVICE_ROLE_KEY|_SECRET_KEY|_PUBLISHABLE_KEY|_SECRET|_JWT_SECRET|_PASSWORD|_USER|_PORT|_SCHEMA|_TOKEN)$/i;
 
 function isServerDbConnEnvVar(name: string): boolean {
   if (CLIENT_PUBLIC_ENV_RE.test(name)) return false;
